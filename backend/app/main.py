@@ -4,13 +4,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from sqlalchemy import func, select, text
-from sqlalchemy.orm import Session, contains_eager
+from sqlalchemy.orm import Session, contains_eager, selectinload
 
 from app import rag, tasks
 from app.db import Base, engine, get_db
-from app.models import DocChunk, Lead, LeadResult
+from app.models import AgentRun, DocChunk, Lead, LeadResult
 from app.schemas import (
-    ChunkOut, ChunkResult, IngestResponse, LeadCreate, LeadOut, LeadQueued, Stats,
+    AgentRunOut, ChunkOut, ChunkResult, IngestResponse, LeadCreate, LeadOut, LeadQueued, Stats,
 )
 
 
@@ -97,12 +97,12 @@ def get_lead(lead_id: int, db: Session = Depends(get_db)):
 
 @app.post("/leads/{lead_id}/retry", response_model=LeadQueued, status_code=202)
 def retry_lead(lead_id: int, db: Session = Depends(get_db)):
-    """Re-queue a lead whose background job failed (e.g. the LLM was rate limited)."""
+    """Re-queue a lead: retry a failed job, or re-run the agent on a finished lead."""
     lead = db.get(Lead, lead_id)
     if lead is None:
         raise HTTPException(status_code=404, detail="Lead not found")
-    if lead.status != "failed":
-        raise HTTPException(status_code=409, detail=f"Only failed leads can be retried (status is {lead.status})")
+    if lead.status not in ("failed", "done"):
+        raise HTTPException(status_code=409, detail=f"Lead is already queued ({lead.status})")
     lead.status, lead.error = "new", None
     db.commit()
     tasks.enqueue_lead(lead.id)
@@ -119,6 +119,15 @@ def stats(db: Session = Depends(get_db)):
     avg_latency = db.scalar(select(func.avg(LeadResult.llm_latency_ms)))
     drafted = db.scalar(select(func.count()).where(LeadResult.grounded.is_not(None)))
     grounded = db.scalar(select(func.count()).where(LeadResult.grounded.is_(True)))
+
+    # Agent numbers use only each lead's LATEST finished run (re-runs shouldn't double count).
+    latest = (select(func.max(AgentRun.id)).where(AgentRun.status == "done")
+              .group_by(AgentRun.lead_id).scalar_subquery())
+    outcomes = db.execute(select(AgentRun.outcome, func.count())
+                          .where(AgentRun.id.in_(latest)).group_by(AgentRun.outcome)).all()
+    avg_steps, avg_tokens = db.execute(
+        select(func.avg(AgentRun.steps_count), func.avg(AgentRun.total_tokens))
+        .where(AgentRun.id.in_(latest))).one()
     return Stats(
         total_leads=db.scalar(select(func.count(Lead.id))),
         by_status=count_by(Lead.status),
@@ -126,7 +135,22 @@ def stats(db: Session = Depends(get_db)):
         by_intent=count_by(LeadResult.intent),
         avg_llm_latency_ms=round(float(avg_latency), 1) if avg_latency is not None else None,
         grounded_rate=round(grounded / drafted, 3) if drafted else None,
+        agent_outcomes={str(o): n for o, n in outcomes if o},
+        avg_agent_steps=round(float(avg_steps), 1) if avg_steps is not None else None,
+        avg_agent_tokens=round(float(avg_tokens)) if avg_tokens is not None else None,
     )
+
+
+@app.get("/leads/{lead_id}/agent-runs", response_model=list[AgentRunOut])
+def lead_agent_runs(lead_id: int, db: Session = Depends(get_db)):
+    """The agent's full decision trace for a lead: every run, every tool call, newest first."""
+    if db.get(Lead, lead_id) is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return db.scalars(
+        select(AgentRun).where(AgentRun.lead_id == lead_id)
+        .options(selectinload(AgentRun.steps))  # load all steps in one extra query
+        .order_by(AgentRun.id.desc())
+    ).all()
 
 
 # ---------------------------------------------------------------- RAG

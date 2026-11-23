@@ -79,8 +79,15 @@ NUMBER_RE = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
 
 
 def extract_numbers(text: str) -> set[str]:
-    """All numbers in a text, normalised so "25,000" and "25000" count as the same."""
-    return {match.replace(",", "") for match in NUMBER_RE.findall(text)}
+    """All numbers in a text, normalised so the same value always looks the same:
+    "25,000" -> "25000" (commas removed) and "01" / "09" -> "1" / "9" (leading zeros removed)."""
+    numbers = set()
+    for match in NUMBER_RE.findall(text):
+        number = match.replace(",", "")
+        if "." not in number:
+            number = number.lstrip("0") or "0"  # "00" -> "0"
+        numbers.add(number)
+    return numbers
 
 
 def find_ungrounded_numbers(draft: str, chunks: list[dict]) -> list[str]:

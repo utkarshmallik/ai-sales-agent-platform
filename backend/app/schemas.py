@@ -86,6 +86,41 @@ class Stats(BaseModel):
     by_intent: dict[str, int]
     avg_llm_latency_ms: float | None
     grounded_rate: float | None  # share of drafted messages that passed the number check
+    agent_outcomes: dict[str, int]      # reply_drafted / escalated / disqualified
+    avg_agent_steps: float | None       # tool calls per run
+    avg_agent_tokens: float | None      # cost per run
+
+
+# ---------------------------------------------------------------- agent trace
+
+class AgentStepOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    step_no: int
+    tool_name: str
+    arguments: dict
+    result: dict
+    ok: bool
+    created_at: datetime
+
+
+class AgentRunOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    lead_id: int
+    trigger: str
+    status: str
+    outcome: str | None
+    summary: str | None
+    draft_subject: str | None
+    draft_body: str | None
+    steps_count: int
+    llm_calls: int
+    total_tokens: int
+    llm_latency_ms: int
+    error: str | None
+    created_at: datetime
+    finished_at: datetime | None
+    steps: list[AgentStepOut]
 
 
 class IngestResponse(BaseModel):

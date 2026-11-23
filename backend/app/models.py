@@ -14,7 +14,7 @@ from sqlalchemy import (
     Text,
     func,
 )
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -103,3 +103,80 @@ class DocChunk(Base):
     chunk_text: Mapped[str] = mapped_column(Text)
     # pgvector column: 384 floats. In Phase 3 we compare these with the <=> (cosine distance) operator.
     embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIM))
+
+
+# ======================================================================= agent (Phase 8)
+
+class AgentRun(Base):
+    """One time the agent worked on a lead: why it started, what it decided, what it cost."""
+
+    __tablename__ = "agent_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id", ondelete="CASCADE"), index=True)
+    trigger: Mapped[str] = mapped_column(String(20))            # new_lead / reply / followup
+    status: Mapped[str] = mapped_column(String(20), default="running")  # running / done / failed
+    # What the agent finally did: reply_drafted / escalated / disqualified.
+    outcome: Mapped[str | None] = mapped_column(String(30))
+    summary: Mapped[str | None] = mapped_column(Text)            # agent's own one-line explanation
+    draft_subject: Mapped[str | None] = mapped_column(String(300))
+    draft_body: Mapped[str | None] = mapped_column(Text)
+    steps_count: Mapped[int] = mapped_column(Integer, default=0)       # tool calls made
+    llm_calls: Mapped[int] = mapped_column(Integer, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0)      # cost tracking
+    llm_latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    # order_by keeps steps in the order they happened.
+    steps: Mapped[list["AgentStep"]] = relationship(
+        back_populates="run", order_by="AgentStep.step_no", cascade="all, delete-orphan"
+    )
+
+
+class AgentStep(Base):
+    """One tool call inside a run: the trace that explains WHY the agent did what it did."""
+
+    __tablename__ = "agent_steps"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("agent_runs.id", ondelete="CASCADE"), index=True)
+    step_no: Mapped[int] = mapped_column(Integer)
+    tool_name: Mapped[str] = mapped_column(String(50))
+    # JSONB = JSON stored in a binary, queryable format. Arguments/results vary per tool.
+    arguments: Mapped[dict] = mapped_column(JSONB)
+    result: Mapped[dict] = mapped_column(JSONB)
+    ok: Mapped[bool] = mapped_column(Boolean)                 # False = tool rejected the call
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    run: Mapped[AgentRun] = relationship(back_populates="steps")
+
+
+class Meeting(Base):
+    """Calendar of sales demos. The agent reads it to offer only free slots."""
+
+    __tablename__ = "meetings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int | None] = mapped_column(ForeignKey("leads.id", ondelete="SET NULL"))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), unique=True)  # no double booking
+    duration_min: Mapped[int] = mapped_column(Integer, default=30)
+    status: Mapped[str] = mapped_column(String(20), default="booked")  # booked / cancelled
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ScheduledAction(Base):
+    """Something the agent wants to happen later, e.g. "follow up in 3 days if no reply".
+    Phase 10's scheduler picks up due rows and wakes the agent."""
+
+    __tablename__ = "scheduled_actions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id", ondelete="CASCADE"), index=True)
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="SET NULL"))
+    kind: Mapped[str] = mapped_column(String(20), default="followup")
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    note: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending / done / cancelled
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

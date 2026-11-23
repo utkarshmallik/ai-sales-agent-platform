@@ -39,3 +39,8 @@ def test_grounding_check_catches_wrong_price():
 
 def test_extract_numbers_normalises_commas():
     assert extract_numbers("25,000 contacts, $49, 99.9% and 14-day") == {"25000", "49", "99.9", "14"}
+
+
+def test_extract_numbers_ignores_leading_zeros():
+    # "01 December" and "1 Dec" are the same date; "09:00" and "9:00" the same time.
+    assert extract_numbers("Tuesday 01 December, 09:00") == extract_numbers("Tuesday 1 Dec, 9:00")

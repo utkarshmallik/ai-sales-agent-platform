@@ -1,0 +1,252 @@
+"""The agent's tools: the ONLY ways the LLM can look things up or take actions.
+
+Each tool = a Pydantic model for its arguments + a Python function.
+- The Pydantic model produces the JSON Schema we send to the LLM (so it knows how to call it)
+  AND validates what the LLM sends back. One class, two jobs.
+- Guardrails (grounding, do-not-contact, length, one outcome per run) are enforced HERE in code.
+  The LLM can't talk its way around them: a rejected call returns an error the agent must fix.
+"""
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime, time, timedelta, timezone
+from typing import Callable, Literal
+
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import AgentRun, Lead, Meeting, ScheduledAction
+from app.outreach import extract_numbers
+from app.rag import retrieve
+
+IST = timezone(timedelta(hours=5, minutes=30))  # demos run 9:00-18:00 IST (see docs/onboarding.md)
+WORK_START, WORK_END = time(9, 0), time(18, 0)
+SLOT_MINUTES = 30
+MAX_EMAIL_WORDS = 150
+MAX_DRAFT_REJECTIONS = 3
+OUTCOME_TOOLS = {"draft_reply", "escalate_to_human", "disqualify_lead"}
+DO_NOT_CONTACT_INTENTS = {"not_interested", "spam"}
+
+
+@dataclass
+class AgentContext:
+    """Everything a tool may need, shared across all steps of one agent run."""
+    db: Session
+    lead: Lead
+    run: AgentRun
+    intent: str
+    now: datetime = field(default_factory=lambda: datetime.now(IST))
+    retrieved: dict[int, dict] = field(default_factory=dict)  # every doc chunk the agent has seen
+    tool_numbers: set[str] = field(default_factory=set)       # numbers from tool output (slot times)
+    outcome: str | None = None
+    draft_rejections: int = 0
+
+    def allowed_numbers(self) -> set[str]:
+        """Numbers a draft may contain: from retrieved docs or from tool results, nothing else."""
+        doc_text = " ".join(c["chunk_text"] for c in self.retrieved.values())
+        return extract_numbers(doc_text) | self.tool_numbers
+
+
+class ToolError(Exception):
+    """A tool refused the call. The message goes back to the LLM so it can correct itself."""
+
+
+# ----------------------------------------------------------------------------- argument models
+
+class SearchDocsArgs(BaseModel):
+    query: str = Field(min_length=2, description="What to look up, e.g. 'Pro plan price'")
+    k: int = Field(3, ge=1, le=5, description="How many chunks to return")
+
+
+class ProposeSlotsArgs(BaseModel):
+    count: int = Field(3, ge=1, le=5, description="How many free 30-minute demo slots to offer")
+    earliest_in_days: int = Field(
+        1, ge=1, le=14,
+        description="First day to offer, counted from today (1 = tomorrow). "
+                    "If the lead asks for 'next week', use the days until next Monday.")
+    days_ahead: int = Field(7, ge=1, le=21, description="How many days after the earliest day to search")
+
+
+class DraftReplyArgs(BaseModel):
+    subject: str = Field(min_length=3, max_length=150)
+    body: str = Field(min_length=20, description="Plain-text email body, signed 'The LeadFlow Team'")
+
+
+class ScheduleFollowupArgs(BaseModel):
+    days: int = Field(ge=1, le=14, description="Follow up after this many days if the lead doesn't reply")
+    note: str = Field(min_length=3, description="What the follow-up should cover")
+
+
+class EscalateArgs(BaseModel):
+    reason: str = Field(min_length=5, description="Why a human must handle this lead")
+    priority: Literal["low", "normal", "high"] = "normal"
+
+
+class DisqualifyArgs(BaseModel):
+    reason: Literal["spam", "not_interested", "unsubscribe", "not_a_fit"]
+    note: str = Field("", description="Optional short explanation")
+
+
+# ----------------------------------------------------------------------------- tool functions
+
+def search_product_docs(ctx: AgentContext, args: SearchDocsArgs) -> dict:
+    chunks = retrieve(ctx.db, args.query, k=args.k)  # Phase 3 RAG
+    for c in chunks:
+        ctx.retrieved[c["id"]] = c
+    return {"chunks": [{"id": c["id"], "doc": c["doc_name"], "text": c["chunk_text"]} for c in chunks]}
+
+
+OFFER_TIMES = [time(11, 0), time(15, 0), time(10, 0), time(16, 0), time(12, 0)]  # preferred, in order
+
+
+def propose_meeting_slots(ctx: AgentContext, args: ProposeSlotsArgs) -> dict:
+    """Free 30-minute demo slots on working days (Mon-Fri, 9:00-18:00 IST), at most ONE per day
+    so the lead gets real choice, skipping meetings already booked."""
+    booked = {
+        m.astimezone(IST)
+        for m in ctx.db.scalars(select(Meeting.starts_at).where(Meeting.status == "booked"))
+    }
+    slots = []
+    day = ctx.now.date() + timedelta(days=args.earliest_in_days)
+    last_day = day + timedelta(days=args.days_ahead)
+    while len(slots) < args.count and day <= last_day:
+        if day.weekday() < 5:  # 0-4 = Monday-Friday
+            for offer_time in OFFER_TIMES:
+                start = datetime.combine(day, offer_time, IST)
+                if start not in booked:
+                    slots.append(start)
+                    break  # one slot per day
+        day += timedelta(days=1)
+    # "Tuesday 1 December, 11:00 IST" (no leading zero on the day, the way people write it)
+    labels = [f"{s.strftime('%A')} {s.day} {s.strftime('%B, %H:%M')} IST" for s in slots]
+    # Numbers the draft may use: the slot dates/times and the meeting length.
+    ctx.tool_numbers |= extract_numbers(" ".join(labels)) | {str(SLOT_MINUTES)}
+    return {"slots": [{"start": s.isoformat(), "label": label} for s, label in zip(slots, labels)],
+            "duration_minutes": SLOT_MINUTES}
+
+
+def draft_reply(ctx: AgentContext, args: DraftReplyArgs) -> dict:
+    # Guardrail 1: never contact people who said stop / spammers.
+    if ctx.intent in DO_NOT_CONTACT_INTENTS or ctx.lead.last_activity == "Unsubscribed":
+        raise ToolError("Policy: this lead must not be contacted. Use disqualify_lead instead.")
+    # Guardrail 2: keep it short.
+    words = len(args.body.split())
+    if words > MAX_EMAIL_WORDS:
+        _reject(ctx)
+        raise ToolError(f"Body is {words} words; maximum is {MAX_EMAIL_WORDS}. Shorten it.")
+    # Guardrail 3 (hallucination check): every number must come from docs or tool results.
+    bad = sorted(extract_numbers(args.subject + " " + args.body) - ctx.allowed_numbers())
+    if bad:
+        _reject(ctx)
+        hint = ("You have not searched the docs yet: call search_product_docs first. "
+                if not ctx.retrieved else "")
+        raise ToolError(f"Numbers not found in retrieved docs or tool results: {', '.join(bad)}. "
+                        f"{hint}Remove them or use only facts you retrieved.")
+    ctx.run.draft_subject, ctx.run.draft_body = args.subject, args.body
+    return {"saved": True, "words": words}
+
+
+def _reject(ctx: AgentContext) -> None:
+    ctx.draft_rejections += 1
+    if ctx.draft_rejections >= MAX_DRAFT_REJECTIONS:
+        raise ToolError("Draft rejected too many times. Call escalate_to_human now.")
+
+
+def schedule_followup(ctx: AgentContext, args: ScheduleFollowupArgs) -> dict:
+    if ctx.intent in DO_NOT_CONTACT_INTENTS:
+        raise ToolError("Policy: do not schedule follow-ups for this lead.")
+    due = ctx.now + timedelta(days=args.days)
+    # One active follow-up per lead: a newer plan replaces an older one.
+    _cancel_pending_actions(ctx)
+    ctx.db.add(ScheduledAction(lead_id=ctx.lead.id, run_id=ctx.run.id, kind="followup",
+                               due_at=due, note=args.note))
+    return {"scheduled_for": due.strftime("%A %d %B")}
+
+
+def escalate_to_human(ctx: AgentContext, args: EscalateArgs) -> dict:
+    return {"escalated": True, "priority": args.priority}
+
+
+def disqualify_lead(ctx: AgentContext, args: DisqualifyArgs) -> dict:
+    _cancel_pending_actions(ctx)  # a disqualified lead must get no more follow-ups
+    return {"disqualified": True, "reason": args.reason}
+
+
+def _cancel_pending_actions(ctx: AgentContext) -> None:
+    for action in ctx.db.scalars(select(ScheduledAction).where(
+            ScheduledAction.lead_id == ctx.lead.id, ScheduledAction.status == "pending")):
+        action.status = "cancelled"
+
+
+# ----------------------------------------------------------------------------- registry
+
+@dataclass
+class Tool:
+    description: str
+    args_model: type[BaseModel]
+    fn: Callable[[AgentContext, BaseModel], dict]
+
+
+TOOLS: dict[str, Tool] = {
+    "search_product_docs": Tool(
+        "Search LeadFlow CRM product documentation (pricing, features, integrations, onboarding, "
+        "FAQ, security). Call this before stating ANY product fact.", SearchDocsArgs, search_product_docs),
+    "propose_meeting_slots": Tool(
+        "Get free 30-minute demo slots from the sales calendar (Mon-Fri 9:00-18:00 IST).",
+        ProposeSlotsArgs, propose_meeting_slots),
+    "draft_reply": Tool(
+        "OUTCOME: save the reply email to send to the lead. Rejected if it contains numbers not "
+        "found in retrieved docs/tool results, or if the lead must not be contacted.",
+        DraftReplyArgs, draft_reply),
+    "schedule_followup": Tool(
+        "Plan a follow-up email if the lead doesn't reply within N days.",
+        ScheduleFollowupArgs, schedule_followup),
+    "escalate_to_human": Tool(
+        "OUTCOME: hand the lead to a human sales rep (complex/custom requests, unhappy customers, "
+        "anything you cannot answer from the docs).", EscalateArgs, escalate_to_human),
+    "disqualify_lead": Tool(
+        "OUTCOME: stop all contact (spam, not interested, unsubscribe requests).",
+        DisqualifyArgs, disqualify_lead),
+}
+
+
+def tool_specs() -> list[dict]:
+    """The tool descriptions sent to the LLM, in the OpenAI 'tools' JSON Schema format."""
+    return [
+        {"type": "function", "function": {
+            "name": name, "description": tool.description,
+            "parameters": tool.args_model.model_json_schema(),
+        }}
+        for name, tool in TOOLS.items()
+    ]
+
+
+def execute_tool(ctx: AgentContext, name: str, raw_arguments: str) -> tuple[bool, dict, dict]:
+    """Run one tool call from the LLM. Never raises for bad LLM input: errors are returned
+    so the agent can read them and try again. Returns (ok, parsed_arguments, result)."""
+    try:
+        arguments = json.loads(raw_arguments or "{}")
+    except json.JSONDecodeError:
+        return False, {"raw": raw_arguments}, {"error": "Arguments were not valid JSON."}
+
+    tool = TOOLS.get(name)
+    if tool is None:
+        return False, arguments, {"error": f"Unknown tool '{name}'. Available: {', '.join(TOOLS)}"}
+
+    if name in OUTCOME_TOOLS and ctx.outcome:
+        return False, arguments, {"error": f"Outcome already decided ({ctx.outcome}). Finish now."}
+
+    try:
+        args = tool.args_model.model_validate(arguments)  # Pydantic checks types and limits
+        result = tool.fn(ctx, args)
+    except ValidationError as error:
+        problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors())
+        return False, arguments, {"error": f"Invalid arguments: {problems}"}
+    except ToolError as error:
+        return False, arguments, {"error": str(error)}
+
+    if name in OUTCOME_TOOLS:
+        ctx.outcome = {"draft_reply": "reply_drafted", "escalate_to_human": "escalated",
+                       "disqualify_lead": "disqualified"}[name]
+    return True, arguments, result

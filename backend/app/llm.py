@@ -7,6 +7,7 @@ accept. To switch provider, change LLM_BASE_URL / LLM_MODEL / LLM_API_KEY in .en
 import logging
 import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -22,11 +23,29 @@ BASE_URL = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1")
 MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
 TIMEOUT_SECONDS = 30
 TEMPERATURE = 0.2  # low = more predictable, factual answers (we want facts, not creativity)
-MAX_RATE_LIMIT_WAITS = 3  # free tiers have low tokens-per-minute limits; a queue can afford to wait
+# Free tiers have low tokens-per-minute limits and the agent makes several calls per lead;
+# a background queue can afford to wait.
+MAX_RATE_LIMIT_WAITS = 6
 
 
 class LLMError(Exception):
     """Raised when the LLM still fails after the retry."""
+
+
+@dataclass
+class LLMReply:
+    """One assistant turn. `message` is ready to append back into the conversation."""
+    message: dict      # {"role": "assistant", "content": str|None, "tool_calls": [...]?}
+    latency_ms: int    # time of the successful HTTP call
+    tokens: int        # prompt + completion tokens (cost tracking)
+
+    @property
+    def text(self) -> str:
+        return self.message.get("content") or ""
+
+    @property
+    def tool_calls(self) -> list[dict]:
+        return self.message.get("tool_calls") or []
 
 
 def _api_key() -> str:
@@ -38,17 +57,26 @@ def _api_key() -> str:
 
 
 def chat(system: str, user: str, json_mode: bool = False) -> tuple[str, int]:
-    """Send one system + user message to the LLM.
-    Returns (reply_text, latency_ms of the successful call).
-    Retries once on network/server errors; waits and retries on rate limits (429)."""
-    payload = {
-        "model": MODEL,
-        "messages": [
+    """Simple one-shot call: system rules + one user message -> (reply_text, latency_ms)."""
+    reply = complete(
+        [
             {"role": "system", "content": system},  # rules / role for the model
             {"role": "user", "content": user},      # the actual task
         ],
-        "temperature": TEMPERATURE,
-    }
+        json_mode=json_mode,
+    )
+    return reply.text, reply.latency_ms
+
+
+def complete(messages: list[dict], tools: list[dict] | None = None,
+             json_mode: bool = False) -> LLMReply:
+    """Send a whole conversation. If `tools` (JSON Schema descriptions) are given, the model
+    may answer with tool_calls instead of text: that is how the agent "acts".
+    Retries once on network/server errors; waits and retries on rate limits (429)."""
+    payload = {"model": MODEL, "messages": messages, "temperature": TEMPERATURE}
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"  # the model decides: call a tool or answer in text
     if json_mode:
         # Asks the provider to guarantee the reply is a valid JSON object.
         payload["response_format"] = {"type": "json_object"}
@@ -68,9 +96,18 @@ def chat(system: str, user: str, json_mode: bool = False) -> tuple[str, int]:
             last_error = str(error)
         else:
             if response.status_code == 200:
-                text = response.json()["choices"][0]["message"]["content"] or ""
-                latency_ms = int((time.perf_counter() - start) * 1000)
-                return text, latency_ms
+                data = response.json()
+                raw = data["choices"][0]["message"]
+                # Keep only the standard fields (some models add extras like "reasoning")
+                # so the message can be sent back to any provider unchanged.
+                message = {"role": "assistant", "content": raw.get("content")}
+                if raw.get("tool_calls"):
+                    message["tool_calls"] = raw["tool_calls"]
+                return LLMReply(
+                    message=message,
+                    latency_ms=int((time.perf_counter() - start) * 1000),
+                    tokens=data.get("usage", {}).get("total_tokens", 0),
+                )
             status = response.status_code
             # Include the provider's own explanation (e.g. "model does not exist").
             last_error = f"HTTP {status}: {response.text[:300]}"
@@ -95,8 +132,8 @@ def chat(system: str, user: str, json_mode: bool = False) -> tuple[str, int]:
 
 
 def _retry_after_seconds(response: httpx.Response) -> float:
-    """Seconds the provider asked us to wait (Retry-After header), capped at 20; 5 if missing."""
+    """Seconds the provider asked us to wait (Retry-After header), capped at 30; 5 if missing."""
     try:
-        return min(float(response.headers.get("retry-after", 5)), 20)
+        return min(float(response.headers.get("retry-after", 5)), 30)
     except ValueError:
         return 5.0
