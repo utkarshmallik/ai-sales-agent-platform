@@ -1,4 +1,4 @@
-"""The agent's tools: the ONLY ways the LLM can look things up or take actions.
+﻿"""The agent's tools: the ONLY ways the LLM can look things up or take actions.
 
 Each tool = a Pydantic model for its arguments + a Python function.
 - The Pydantic model produces the JSON Schema we send to the LLM (so it knows how to call it)
@@ -14,6 +14,7 @@ from typing import Callable, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import AgentRun, Lead, Meeting, ScheduledAction
@@ -38,14 +39,17 @@ class AgentContext:
     intent: str
     now: datetime = field(default_factory=lambda: datetime.now(IST))
     retrieved: dict[int, dict] = field(default_factory=dict)  # every doc chunk the agent has seen
-    tool_numbers: set[str] = field(default_factory=set)       # numbers from tool output (slot times)
+    # Numbers already proven safe: tool output (slot times, booking) and emails we already sent
+    # (those passed this same check when they were drafted).
+    trusted_numbers: set[str] = field(default_factory=set)
     outcome: str | None = None
     draft_rejections: int = 0
+    booked_meeting: Meeting | None = None  # set by book_meeting
 
     def allowed_numbers(self) -> set[str]:
-        """Numbers a draft may contain: from retrieved docs or from tool results, nothing else."""
+        """Numbers a draft may contain: from retrieved docs or trusted sources, nothing else."""
         doc_text = " ".join(c["chunk_text"] for c in self.retrieved.values())
-        return extract_numbers(doc_text) | self.tool_numbers
+        return extract_numbers(doc_text) | self.trusted_numbers
 
 
 class ToolError(Exception):
@@ -66,6 +70,11 @@ class ProposeSlotsArgs(BaseModel):
         description="First day to offer, counted from today (1 = tomorrow). "
                     "If the lead asks for 'next week', use the days until next Monday.")
     days_ahead: int = Field(7, ge=1, le=21, description="How many days after the earliest day to search")
+
+
+class BookMeetingArgs(BaseModel):
+    start: datetime = Field(description="Exact slot start in ISO format with timezone, "
+                                        "e.g. 2026-12-01T11:00:00+05:30 (copy it from the offered slots)")
 
 
 class DraftReplyArgs(BaseModel):
@@ -121,9 +130,52 @@ def propose_meeting_slots(ctx: AgentContext, args: ProposeSlotsArgs) -> dict:
     # "Tuesday 1 December, 11:00 IST" (no leading zero on the day, the way people write it)
     labels = [f"{s.strftime('%A')} {s.day} {s.strftime('%B, %H:%M')} IST" for s in slots]
     # Numbers the draft may use: the slot dates/times and the meeting length.
-    ctx.tool_numbers |= extract_numbers(" ".join(labels)) | {str(SLOT_MINUTES)}
+    ctx.trusted_numbers |= extract_numbers(" ".join(labels)) | {str(SLOT_MINUTES)}
     return {"slots": [{"start": s.isoformat(), "label": label} for s, label in zip(slots, labels)],
             "duration_minutes": SLOT_MINUTES}
+
+
+def book_meeting(ctx: AgentContext, args: BookMeetingArgs) -> dict:
+    """Book a demo, but only a real, free, working-hours slot in the future."""
+    if ctx.intent in DO_NOT_CONTACT_INTENTS:
+        raise ToolError("Policy: this lead must not be contacted.")
+    if ctx.booked_meeting:
+        raise ToolError("A meeting was already booked in this run.")
+    if args.start.tzinfo is None:
+        raise ToolError("start must include a timezone, e.g. +05:30 for IST.")
+    start = args.start.astimezone(IST)
+    end = start + timedelta(minutes=SLOT_MINUTES)
+    if start <= ctx.now:
+        raise ToolError("That time is in the past.")
+    if start.weekday() >= 5 or start.time() < WORK_START or end.time() > WORK_END \
+            or start.minute not in (0, 30) or start.second:
+        raise ToolError("Demos are 30-minute slots, Mon-Fri, 9:00-18:00 IST, starting on :00 or :30.")
+    if ctx.db.scalar(select(Meeting).where(Meeting.starts_at == start, Meeting.status == "booked")):
+        raise ToolError("That slot was just taken. Call propose_meeting_slots for free times.")
+
+    previous = ctx.db.scalars(select(Meeting).where(
+        Meeting.lead_id == ctx.lead.id, Meeting.status == "booked", Meeting.starts_at > ctx.now)).all()
+
+    meeting = Meeting(lead_id=ctx.lead.id, starts_at=start, duration_min=SLOT_MINUTES)
+    try:
+        # A SAVEPOINT: if the INSERT fails, only this part is undone, not the whole run.
+        # UNIQUE(starts_at) makes double booking impossible even if two jobs race.
+        with ctx.db.begin_nested():
+            ctx.db.add(meeting)
+    except IntegrityError:
+        raise ToolError("That slot was just taken. Call propose_meeting_slots for free times.")
+
+    # Booked successfully: now it's a reschedule, so cancel the lead's older upcoming meetings.
+    rescheduled = []
+    for old in previous:
+        old.status = "cancelled"
+        rescheduled.append(old.starts_at.astimezone(IST).isoformat())
+    ctx.booked_meeting = meeting
+    _cancel_pending_actions(ctx)  # booked: no follow-up nudge needed
+    label = f"{start.strftime('%A')} {start.day} {start.strftime('%B, %H:%M')} IST"
+    ctx.trusted_numbers |= extract_numbers(label) | {str(SLOT_MINUTES)}
+    return {"booked": True, "label": label, "start": start.isoformat(),
+            "duration_minutes": SLOT_MINUTES, "cancelled_previous": rescheduled}
 
 
 def draft_reply(ctx: AgentContext, args: DraftReplyArgs) -> dict:
@@ -195,6 +247,9 @@ TOOLS: dict[str, Tool] = {
     "propose_meeting_slots": Tool(
         "Get free 30-minute demo slots from the sales calendar (Mon-Fri 9:00-18:00 IST).",
         ProposeSlotsArgs, propose_meeting_slots),
+    "book_meeting": Tool(
+        "Book a 30-minute demo in the calendar when the lead accepts a time. Use the exact start "
+        "of a slot that was offered. Then confirm it with draft_reply.", BookMeetingArgs, book_meeting),
     "draft_reply": Tool(
         "OUTCOME: save the reply email to send to the lead. Rejected if it contains numbers not "
         "found in retrieved docs/tool results, or if the lead must not be contacted.",

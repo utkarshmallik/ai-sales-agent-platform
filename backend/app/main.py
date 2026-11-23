@@ -7,21 +7,27 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, contains_eager, selectinload
 
 from app import rag, tasks
-from app.db import Base, engine, get_db
-from app.models import AgentRun, DocChunk, Lead, LeadResult
+from app.db import Base, SessionLocal, engine, get_db
+from app.migrations import backfill_conversations, run_column_migrations
+from app.models import AgentRun, DocChunk, Lead, LeadResult, Meeting, Message
 from app.schemas import (
-    AgentRunOut, ChunkOut, ChunkResult, IngestResponse, LeadCreate, LeadOut, LeadQueued, Stats,
+    AgentRunOut, ChunkOut, ChunkResult, IngestResponse, LeadCreate, LeadOut, LeadQueued,
+    MeetingOut, MessageIn, MessageOut, Stats,
 )
 
 
 def init_db() -> None:
-    """Enable pgvector, then create any tables that don't exist yet."""
+    """Enable pgvector, create missing tables, apply column migrations, backfill old data."""
     # engine.begin() opens a transaction and commits automatically at the end of the block.
     with engine.begin() as conn:
         # Must run BEFORE create_all, otherwise Postgres doesn't know the `vector` column type.
         conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     # create_all only creates missing tables; it never alters or drops existing ones.
     Base.metadata.create_all(bind=engine)
+    with engine.begin() as conn:
+        run_column_migrations(conn)  # e.g. add leads.stage to an existing table
+    with SessionLocal() as db:
+        backfill_conversations(db)   # give pre-Phase-9 leads a message thread
 
 
 @asynccontextmanager
@@ -33,7 +39,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="LeadFlow AI Sales Platform",
-    description="Scores leads with ML, classifies intent with an LLM, drafts grounded outreach with RAG.",
+    description="AI sales agent: scores leads with ML, then a tool-calling LLM agent answers from "
+                "product docs (RAG), books demos, follows up, escalates or disqualifies.",
     version="0.1.0",
     lifespan=lifespan,
 )
@@ -138,7 +145,57 @@ def stats(db: Session = Depends(get_db)):
         agent_outcomes={str(o): n for o, n in outcomes if o},
         avg_agent_steps=round(float(avg_steps), 1) if avg_steps is not None else None,
         avg_agent_tokens=round(float(avg_tokens)) if avg_tokens is not None else None,
+        by_stage=count_by(Lead.stage),
+        meetings_booked=db.scalar(select(func.count()).where(
+            Meeting.status == "booked", Meeting.starts_at > func.now())),
     )
+
+
+# ---------------------------------------------------------------- conversations
+
+@app.post("/leads/{lead_id}/messages", response_model=LeadQueued, status_code=202)
+def receive_reply(lead_id: int, message_in: MessageIn, db: Session = Depends(get_db)):
+    """An email reply from the lead arrives. In production an email provider's webhook
+    (Gmail, SendGrid...) would call this. Saves it and queues the agent: 202 like POST /leads."""
+    lead = db.get(Lead, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    if lead.status in ("new", "processing"):
+        # One job per lead at a time, so two agent runs never act on the same lead at once.
+        raise HTTPException(status_code=409, detail="The agent is still working on this lead; try again shortly")
+
+    message = Message(lead_id=lead.id, direction="inbound", subject=message_in.subject,
+                      body=message_in.body, status="received")
+    db.add(message)
+    lead.status, lead.error = "new", None
+    db.commit()
+    try:
+        tasks.enqueue_reply(lead.id, message.id)
+    except Exception as error:
+        lead.status, lead.error = "failed", f"Could not queue job: {error}"
+        db.commit()
+        raise HTTPException(status_code=503, detail="Job queue unavailable, reply saved as failed")
+    return LeadQueued(id=lead.id, status=lead.status)
+
+
+@app.get("/leads/{lead_id}/messages", response_model=list[MessageOut])
+def lead_messages(lead_id: int, db: Session = Depends(get_db)):
+    """The email thread with this lead, oldest first."""
+    lead = db.get(Lead, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return lead.messages
+
+
+@app.get("/meetings", response_model=list[MeetingOut])
+def upcoming_meetings(db: Session = Depends(get_db)):
+    """Booked demos from now on, soonest first."""
+    rows = db.execute(
+        select(Meeting, Lead.name).outerjoin(Lead, Lead.id == Meeting.lead_id)
+        .where(Meeting.status == "booked", Meeting.starts_at > func.now())
+        .order_by(Meeting.starts_at)
+    ).all()
+    return [MeetingOut.model_validate(m).model_copy(update={"lead_name": name}) for m, name in rows]
 
 
 @app.get("/leads/{lead_id}/agent-runs", response_model=list[AgentRunOut])

@@ -176,4 +176,4 @@ def test_meeting_slots_one_per_working_day_and_allowed_in_draft(lead):
     assert len(set(days)) == 3                        # one slot per day
     assert all(d.weekday() < 5 for d in days)         # skips Saturday + Sunday
     assert "Monday 30 November" in slots[0]["label"]  # first working day after Friday
-    assert {"30", "11", "0"} <= ctx.tool_numbers     # duration + times may appear in the email
+    assert {"30", "11", "0"} <= ctx.trusted_numbers     # duration + times may appear in the email

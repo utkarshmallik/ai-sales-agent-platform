@@ -74,6 +74,7 @@ class LeadOut(BaseModel):
     pages_per_visit: float
     last_activity: str | None
     status: str
+    stage: str
     error: str | None
     created_at: datetime
     result: LeadResultOut | None  # None until the background job has finished
@@ -89,6 +90,37 @@ class Stats(BaseModel):
     agent_outcomes: dict[str, int]      # reply_drafted / escalated / disqualified
     avg_agent_steps: float | None       # tool calls per run
     avg_agent_tokens: float | None      # cost per run
+    by_stage: dict[str, int]            # sales funnel
+    meetings_booked: int                # upcoming demos
+
+
+# ---------------------------------------------------------------- conversations
+
+class MessageIn(BaseModel):
+    """An email reply from the lead (what an email provider's webhook would send us)."""
+    subject: str | None = Field(default=None, max_length=300)
+    body: str = Field(min_length=1, max_length=5000)
+
+
+class MessageOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    direction: str           # inbound (from lead) / outbound (from us)
+    subject: str | None
+    body: str
+    status: str
+    agent_run_id: int | None
+    created_at: datetime
+
+
+class MeetingOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    lead_id: int | None
+    lead_name: str | None = None
+    starts_at: datetime
+    duration_min: int
+    status: str
 
 
 # ---------------------------------------------------------------- agent trace

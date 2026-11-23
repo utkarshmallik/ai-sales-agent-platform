@@ -52,9 +52,20 @@ class Lead(Base):
     status: Mapped[str] = mapped_column(String(20), default="new", server_default="new")
     # If the background job fails, the error message is kept here for debugging.
     error: Mapped[str | None] = mapped_column(Text)
+    # Where the lead is in the SALES funnel (different from `status`, which is about the job):
+    # new -> contacted -> engaged -> meeting_booked, or escalated / disqualified.
+    stage: Mapped[str] = mapped_column(String(30), default="new", server_default="new")
 
     # One lead has at most one result. uselist=False makes `lead.result` an object, not a list.
-    result: Mapped["LeadResult | None"] = relationship(back_populates="lead", uselist=False)
+    # cascade: the result belongs to the lead, so deleting the lead deletes its result
+    # (without it, SQLAlchemy would try to set lead_results.lead_id = NULL and fail).
+    result: Mapped["LeadResult | None"] = relationship(
+        back_populates="lead", uselist=False, cascade="all, delete-orphan"
+    )
+    # The email thread, oldest first.
+    messages: Mapped[list["Message"]] = relationship(
+        back_populates="lead", order_by="Message.id", cascade="all, delete-orphan"
+    )
 
     # The database itself rejects any status outside the allowed four.
     __table_args__ = (
@@ -180,3 +191,27 @@ class ScheduledAction(Base):
     note: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(20), default="pending")  # pending / done / cancelled
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# ======================================================================= conversations (Phase 9)
+
+class Message(Base):
+    """One email in a lead's thread. inbound = from the lead, outbound = from us (the agent)."""
+
+    __tablename__ = "messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id", ondelete="CASCADE"), index=True)
+    direction: Mapped[str] = mapped_column(String(10))   # inbound / outbound
+    subject: Mapped[str | None] = mapped_column(String(300))
+    body: Mapped[str] = mapped_column(Text)
+    # inbound: received. outbound: sent (simulated: nothing leaves this machine yet).
+    status: Mapped[str] = mapped_column(String(20))
+    agent_run_id: Mapped[int | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    lead: Mapped[Lead] = relationship(back_populates="messages")
+
+    __table_args__ = (
+        CheckConstraint("direction IN ('inbound', 'outbound')", name="ck_messages_direction"),
+    )

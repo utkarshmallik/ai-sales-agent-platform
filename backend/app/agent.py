@@ -11,10 +11,12 @@ import json
 import logging
 from datetime import datetime
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.llm import complete
-from app.models import AgentRun, AgentStep, Lead
+from app.models import AgentRun, AgentStep, Lead, Meeting, Message
+from app.outreach import extract_numbers
 from app.tools import IST, AgentContext, execute_tool, tool_specs
 
 log = logging.getLogger(__name__)
@@ -33,40 +35,68 @@ Rules:
 5. Existing customers reporting something broken (sync stopped, errors, bugs, billing problems): call escalate_to_human with priority "high". Do NOT give troubleshooting steps, settings menus or instructions: the docs contain none, and invented steps are hallucinations.
 6. Also escalate: custom contracts or discounts beyond the docs, legal/compliance questions the docs don't cover, or angry leads.
 7. Never calculate new numbers from the docs (e.g. a discounted price); quote the facts as written.
-8. When you draft a reply, also call schedule_followup (3 days for hot/warm leads, 7 days for cold leads).
+8. When you draft a reply, also call schedule_followup (3 days for hot/warm leads, 7 days for cold leads), unless a meeting is booked.
 9. Emails: friendly, specific to the lead, max 120 words, greet by first name, include a subject line, sign off as "The LeadFlow Team".
 10. If a tool returns an error, read it and fix your call.
-11. When done, answer with one sentence (no tool call) summarising what you did and why."""
+11. When done, answer with one sentence (no tool call) summarising what you did and why.
+12. Replies: read the whole conversation and answer what is NEW. If the lead accepts a slot we offered, call book_meeting with that slot's exact start time, then draft_reply to confirm it. If they want another time, call propose_meeting_slots again. Don't repeat information we already sent unless asked."""
 
 
-def build_lead_brief(lead: Lead, score: float, label: str, intent: dict, now: datetime) -> str:
-    """The agent's starting observation: who the lead is and what we already know."""
+def _format_thread(thread: list[Message]) -> str:
+    lines = []
+    for m in thread:
+        who = "LEAD" if m.direction == "inbound" else "US (LeadFlow)"
+        when = m.created_at.astimezone(IST).strftime("%d %b %H:%M") if m.created_at else ""
+        subject = f" | Subject: {m.subject}" if m.subject else ""
+        lines.append(f"--- {who}, {when}{subject}\n{m.body}")
+    return "\n\n".join(lines)
+
+
+def build_lead_brief(lead: Lead, score: float, label: str, intent: dict, now: datetime,
+                     thread: list[Message], new_message: Message | None,
+                     upcoming: list[Meeting]) -> str:
+    """The agent's starting observation: who the lead is, the conversation so far, what's new."""
     profile = {
         "lead_id": lead.id, "name": lead.name, "company": lead.company, "email": lead.email,
         "source": lead.source, "last_activity": lead.last_activity,
         "website_visits": lead.total_visits, "seconds_on_site": lead.time_on_site,
-        "pages_per_visit": lead.pages_per_visit,
+        "pages_per_visit": lead.pages_per_visit, "sales_stage": lead.stage,
         "ml_conversion_score": score, "ml_label": label,
         "classified_intent": intent["intent"], "intent_confidence": intent["confidence"],
+        "upcoming_meetings": [m.starts_at.astimezone(IST).isoformat() for m in upcoming],
     }
-    return (f"Current time: {now.strftime('%A %d %B %Y, %H:%M IST')}\n\n"
-            f"LEAD PROFILE:\n{json.dumps(profile, indent=2)}\n\n"
-            f"LEAD MESSAGE:\n{lead.message or '(no message)'}\n\n"
-            "Decide what to do and use your tools.")
+    brief = (f"Current time: {now.strftime('%A %d %B %Y, %H:%M IST')}\n\n"
+             f"LEAD PROFILE:\n{json.dumps(profile, indent=2)}\n\n")
+    if new_message is None:  # first contact
+        return brief + f"LEAD MESSAGE:\n{lead.message or '(no message)'}\n\nDecide what to do and use your tools."
+    return (brief + f"CONVERSATION SO FAR (oldest first):\n{_format_thread(thread)}\n\n"
+            f"NEW REPLY FROM THE LEAD:\n{new_message.body}\n\n"
+            "Decide what to do next and use your tools.")
 
 
 def run_agent(db: Session, lead: Lead, score: float, label: str, intent: dict,
-              trigger: str = "new_lead") -> tuple[AgentRun, AgentContext]:
-    """Run the agent loop for one lead. Returns the saved run and the context
-    (which holds the retrieved chunks, used by the dashboard)."""
+              trigger: str = "new_lead", new_message: Message | None = None,
+              ) -> tuple[AgentRun, AgentContext]:
+    """Run the agent loop for one lead. `new_message` is the lead's latest reply (None for a
+    brand-new lead). Returns the saved run and the context (retrieved chunks, booking)."""
     run = AgentRun(lead_id=lead.id, trigger=trigger, status="running")
     db.add(run)
     db.commit()  # visible as "running" straight away
 
     ctx = AgentContext(db=db, lead=lead, run=run, intent=intent["intent"])
+    # MEMORY: everything said before the new reply.
+    thread = [m for m in lead.messages if new_message is None or m.id != new_message.id]
+    # Numbers in emails we already sent passed the grounding check then, so they may be repeated.
+    for m in thread:
+        if m.direction == "outbound":
+            ctx.trusted_numbers |= extract_numbers(m.body)
+    upcoming = db.scalars(select(Meeting).where(
+        Meeting.lead_id == lead.id, Meeting.status == "booked", Meeting.starts_at > ctx.now)).all()
+
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": build_lead_brief(lead, score, label, intent, ctx.now)},
+        {"role": "user", "content": build_lead_brief(
+            lead, score, label, intent, ctx.now, thread, new_message, upcoming)},
     ]
     tools = tool_specs()
     nudges = 0
