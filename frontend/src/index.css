@@ -1,0 +1,89 @@
+/* Plain CSS, no UI library. Colours are defined once as variables and reused. */
+:root {
+  --bg: #f5f6f8;
+  --panel: #ffffff;
+  --border: #e2e5ea;
+  --text: #1d2330;
+  --muted: #6b7280;
+  --accent: #2f5bea;
+  --hot: #d92d20;
+  --warm: #dc6803;
+  --cold: #1570ef;
+  --ok: #067647;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 17px; margin: 0 0 12px; }
+h3 { font-size: 14px; margin: 18px 0 8px; }
+.muted { color: var(--muted); }
+
+.page { max-width: 1280px; margin: 0 auto; padding: 20px 16px 40px; }
+.header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+
+.error { background: #fef3f2; color: #b42318; border: 1px solid #fecdca; border-radius: 8px; padding: 10px 12px; margin: 10px 0; font-size: 14px; word-break: break-word; }
+
+/* ---- stats cards */
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; border-top: 4px solid var(--border); }
+.card.hot { border-top-color: var(--hot); }
+.card.warm { border-top-color: var(--warm); }
+.card.cold { border-top-color: var(--cold); }
+.card-label { font-size: 13px; color: var(--muted); }
+.card-value { font-size: 26px; font-weight: 700; margin-top: 2px; }
+.card-note { font-size: 12px; color: var(--muted); }
+
+/* ---- two-column layout: table left, detail/form right (stacks on small screens) */
+.layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; overflow-x: auto; }
+.panel-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.panel-header h2 { margin: 0; }
+.filters { display: flex; gap: 8px; }
+
+/* ---- table */
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; padding: 8px; border-bottom: 1px solid var(--border); }
+td { padding: 9px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+tbody tr { cursor: pointer; }
+tbody tr:hover { background: #f8f9fb; }
+tbody tr.selected { background: #eef2ff; }
+
+/* ---- badges and status pills */
+.badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; color: #fff; margin-right: 6px; }
+.badge.hot { background: var(--hot); }
+.badge.warm { background: var(--warm); }
+.badge.cold { background: var(--cold); }
+.badge.ok { background: var(--ok); }
+.badge.bad { background: var(--hot); }
+.badge.warn { background: var(--warm); }
+
+.status { font-size: 12px; padding: 2px 8px; border-radius: 6px; background: #f2f4f7; color: var(--muted); }
+.status-processing { background: #fffaeb; color: #b54708; }
+.status-new { background: #eff8ff; color: #175cd3; }
+.status-done { background: #ecfdf3; color: var(--ok); }
+.status-failed { background: #fef3f2; color: #b42318; }
+
+/* ---- detail panel */
+blockquote { margin: 12px 0; padding: 10px 12px; background: #f8f9fb; border-left: 3px solid var(--accent); border-radius: 4px; }
+.facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; font-size: 14px; }
+.facts > div { display: flex; flex-direction: column; gap: 4px; }
+.draft { white-space: pre-wrap; font-family: inherit; font-size: 14px; line-height: 1.5; background: #f8f9fb; border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin: 0; }
+.chunk { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; font-size: 13px; }
+.chunk summary { cursor: pointer; font-weight: 600; }
+.chunk p { margin: 8px 0 0; color: var(--muted); }
+
+/* ---- form */
+.form { display: flex; flex-direction: column; gap: 10px; }
+.form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); flex: 1; }
+.form .row { display: flex; gap: 10px; flex-wrap: wrap; }
+input, select, textarea { font: inherit; font-size: 14px; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; background: #fff; color: var(--text); min-width: 0; }
+textarea { resize: vertical; }
+button { font: inherit; font-size: 14px; padding: 8px 14px; border: none; border-radius: 6px; background: var(--accent); color: #fff; cursor: pointer; }
+button:disabled { opacity: 0.6; cursor: default; }
+button.link { background: none; color: var(--accent); padding: 0; }

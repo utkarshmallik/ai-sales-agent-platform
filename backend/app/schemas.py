@@ -1,17 +1,104 @@
 """Pydantic models: the exact shape of data going into and out of the API.
 FastAPI uses them to validate input, convert output to JSON, and draw the /docs page."""
 
+from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # The only labels the LLM is allowed to return.
 Intent = Literal["pricing", "demo_request", "support", "not_interested", "spam"]
+
+# Same values as the training data, so the ML model recognises them (see ml/train_model.py).
+LeadSource = Literal[
+    "Google", "Direct Traffic", "Olark Chat", "Organic Search", "Reference",
+    "Welingak Website", "Referral Sites", "Facebook", "bing", "Click2call",
+    "Live Chat", "Social Media",
+]
+LastActivity = Literal[
+    "Email Opened", "SMS Sent", "Olark Chat Conversation", "Page Visited on Website",
+    "Converted to Lead", "Email Bounced", "Email Link Clicked", "Form Submitted on Website",
+    "Unreachable", "Unsubscribed", "Had a Phone Conversation",
+]
+
+
+# ---------------------------------------------------------------- leads: input
+
+class LeadCreate(BaseModel):
+    """Body of POST /leads. FastAPI rejects anything that doesn't match with a 422 error."""
+    name: str = Field(min_length=1, max_length=200)
+    # Simple pattern check (something@something.something) without an extra library.
+    email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=320)
+    company: str | None = Field(default=None, max_length=200)
+    source: LeadSource | None = None
+    message: str | None = Field(default=None, max_length=2000)
+    total_visits: int = Field(default=0, ge=0)
+    time_on_site: int = Field(default=0, ge=0, description="Total seconds spent on the website")
+    pages_per_visit: float = Field(default=0, ge=0)
+    last_activity: LastActivity | None = None
+
+
+# ---------------------------------------------------------------- leads: output
+
+class LeadQueued(BaseModel):
+    """Returned immediately by POST /leads (202 Accepted)."""
+    id: int
+    status: str
+
+
+class LeadResultOut(BaseModel):
+    # from_attributes=True lets Pydantic read SQLAlchemy objects (obj.score) not just dicts.
+    model_config = ConfigDict(from_attributes=True)
+    score: float | None
+    score_label: str | None
+    intent: str | None
+    intent_confidence: float | None
+    drafted_message: str | None
+    retrieved_chunk_ids: list[int] | None
+    grounded: bool | None
+    regenerated: bool | None
+    llm_latency_ms: int | None
+    created_at: datetime
+
+
+class LeadOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    name: str
+    email: str
+    company: str | None
+    source: str | None
+    message: str | None
+    total_visits: int
+    time_on_site: int
+    pages_per_visit: float
+    last_activity: str | None
+    status: str
+    error: str | None
+    created_at: datetime
+    result: LeadResultOut | None  # None until the background job has finished
+
+
+class Stats(BaseModel):
+    total_leads: int
+    by_status: dict[str, int]
+    by_label: dict[str, int]
+    by_intent: dict[str, int]
+    avg_llm_latency_ms: float | None
+    grounded_rate: float | None  # share of drafted messages that passed the number check
 
 
 class IngestResponse(BaseModel):
     docs: int    # how many markdown files were read
     chunks: int  # how many chunks were stored
+
+
+class ChunkOut(BaseModel):
+    """A stored doc chunk (used by the dashboard to show which facts a draft used)."""
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    doc_name: str
+    chunk_text: str
 
 
 class ChunkResult(BaseModel):

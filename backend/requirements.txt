@@ -16,3 +16,7 @@ sentence-transformers==3.3.1  # all-MiniLM-L6-v2 embedding model (runs locally, 
 
 # Phase 4: LLM
 httpx==0.28.1             # HTTP client for the OpenAI-compatible chat API (Groq/OpenAI/Gemini); also needed by FastAPI's TestClient
+
+# Phase 5: background jobs
+rq==3.0.0                 # Redis Queue: put jobs on a Redis list, run them in a worker process
+redis==8.2.0              # Python client for Redis (RQ uses it to talk to the Redis container)

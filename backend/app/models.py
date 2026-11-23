@@ -4,6 +4,7 @@ from datetime import datetime
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     Float,
@@ -49,6 +50,8 @@ class Lead(Base):
     )
     # Tracks the background job: new -> processing -> done / failed.
     status: Mapped[str] = mapped_column(String(20), default="new", server_default="new")
+    # If the background job fails, the error message is kept here for debugging.
+    error: Mapped[str | None] = mapped_column(Text)
 
     # One lead has at most one result. uselist=False makes `lead.result` an object, not a list.
     result: Mapped["LeadResult | None"] = relationship(back_populates="lead", uselist=False)
@@ -79,7 +82,10 @@ class LeadResult(Base):
     drafted_message: Mapped[str | None] = mapped_column(Text)
     # Postgres array of doc_chunks.id values, so we can show which facts the message used.
     retrieved_chunk_ids: Mapped[list[int] | None] = mapped_column(ARRAY(Integer))
-    llm_latency_ms: Mapped[int | None] = mapped_column(Integer)
+    # Hallucination check results (None when no message was drafted, e.g. spam).
+    grounded: Mapped[bool | None] = mapped_column(Boolean)     # every number found in the chunks
+    regenerated: Mapped[bool | None] = mapped_column(Boolean)  # first draft failed the check
+    llm_latency_ms: Mapped[int | None] = mapped_column(Integer)  # total time of all LLM calls
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
