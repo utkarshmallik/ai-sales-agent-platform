@@ -5,3 +5,8 @@ sqlalchemy==2.0.36        # ORM: Python classes <-> database tables
 psycopg[binary]==3.2.3    # PostgreSQL driver that SQLAlchemy uses under the hood
 pgvector==0.3.6           # adds the Vector(384) column type to SQLAlchemy
 python-dotenv==1.0.1      # loads settings/secrets from the .env file
+
+# Phase 2: ML lead scoring
+pandas==2.2.3             # load + clean the CSV dataset as a table (DataFrame)
+scikit-learn==1.5.2       # preprocessing pipeline, Logistic Regression, Random Forest, metrics
+joblib==1.4.2             # save/load the trained model to/from a file
