@@ -1,0 +1,40 @@
+# Starts the two servers our backend depends on: PostgreSQL (+pgvector) and Redis.
+# Run with:  docker compose up -d
+# Values like ${POSTGRES_USER} are read automatically from the .env file next to this file.
+
+services:
+  postgres:
+    # Official Postgres 16 image with the pgvector extension pre-installed,
+    # so we can store embeddings (vectors) in the same database as our leads.
+    image: pgvector/pgvector:pg16
+    container_name: leadflow-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "5432:5432"            # host:container -> our Python code connects to localhost:5432
+    volumes:
+      - pgdata:/var/lib/postgresql/data   # keeps data even if the container is removed
+    healthcheck:
+      # Docker marks the container "healthy" only once Postgres accepts connections.
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    # Redis is an in-memory store; in Phase 5 RQ uses it as the job queue.
+    image: redis:7
+    container_name: leadflow-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+# Named volume managed by Docker (survives `docker compose down`, removed by `down -v`).
+volumes:
+  pgdata:

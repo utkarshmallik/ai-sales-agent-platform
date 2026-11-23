@@ -1,0 +1,7 @@
+# Phase 1: API + database
+fastapi==0.115.6          # web framework (REST endpoints + auto docs at /docs); brings Pydantic
+uvicorn[standard]==0.34.0 # ASGI server that actually runs the FastAPI app
+sqlalchemy==2.0.36        # ORM: Python classes <-> database tables
+psycopg[binary]==3.2.3    # PostgreSQL driver that SQLAlchemy uses under the hood
+pgvector==0.3.6           # adds the Vector(384) column type to SQLAlchemy
+python-dotenv==1.0.1      # loads settings/secrets from the .env file
