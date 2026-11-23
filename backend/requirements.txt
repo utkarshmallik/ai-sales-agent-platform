@@ -10,3 +10,9 @@ python-dotenv==1.0.1      # loads settings/secrets from the .env file
 pandas==2.2.3             # load + clean the CSV dataset as a table (DataFrame)
 scikit-learn==1.5.2       # preprocessing pipeline, Logistic Regression, Random Forest, metrics
 joblib==1.4.2             # save/load the trained model to/from a file
+
+# Phase 3: RAG
+sentence-transformers==3.3.1  # all-MiniLM-L6-v2 embedding model (runs locally, pulls in PyTorch)
+
+# Phase 4: LLM
+httpx==0.28.1             # HTTP client for the OpenAI-compatible chat API (Groq/OpenAI/Gemini); also needed by FastAPI's TestClient
