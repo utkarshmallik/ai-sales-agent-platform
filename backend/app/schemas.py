@@ -95,6 +95,10 @@ class Stats(BaseModel):
     followups_pending: int              # planned, not yet due
     followups_sent: int                 # nudges actually sent
     followups_skipped: int              # due, but rules said no (e.g. the lead replied)
+    autonomy_mode: str                  # review_all / risk_based / full_auto
+    approvals_pending: int
+    emails_by_status: dict[str, int]    # outbound: sent / rejected / superseded / pending_approval
+    emails_edited: int                  # approved after a human changed them
 
 
 class ScheduledActionOut(BaseModel):
@@ -121,12 +125,37 @@ class MessageIn(BaseModel):
 class MessageOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
+    lead_id: int
     direction: str           # inbound (from lead) / outbound (from us)
     subject: str | None
     body: str
-    status: str
+    status: str              # received / pending_approval / sent / rejected / superseded
     agent_run_id: int | None
     created_at: datetime
+    risk_reasons: list[str] | None = None
+    sent_at: datetime | None = None
+    reviewed_at: datetime | None = None
+    review_note: str | None = None
+    edited: bool = False
+
+
+class ApprovalItem(MessageOut):
+    """A draft in the approval inbox, with enough lead context to decide quickly."""
+    lead_name: str
+    lead_email: str
+    score_label: str | None
+    intent: str | None
+
+
+class ApproveIn(BaseModel):
+    """Optionally edit the draft before it goes out."""
+    subject: str | None = Field(default=None, max_length=300)
+    body: str | None = Field(default=None, min_length=1, max_length=5000)
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class RejectIn(BaseModel):
+    note: str = Field(min_length=3, max_length=1000, description="Why it must not be sent")
 
 
 class MeetingOut(BaseModel):

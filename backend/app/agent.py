@@ -16,8 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.llm import complete
 from app.models import AgentRun, AgentStep, Lead, Meeting, Message, ScheduledAction
-from app.outreach import extract_numbers
-from app.tools import IST, MAX_FOLLOWUPS, AgentContext, execute_tool, tool_specs
+from app.tools import IST, MAX_FOLLOWUPS, AgentContext, execute_tool, human_time, tool_specs
 
 log = logging.getLogger(__name__)
 
@@ -29,7 +28,7 @@ You handle one inbound lead at a time by calling tools. Your job: move good lead
 
 Rules:
 1. Finish with EXACTLY ONE outcome tool: draft_reply, escalate_to_human, or disqualify_lead.
-2. Before stating any product fact (price, limit, feature, integration, policy), call search_product_docs and use ONLY what it returns. If the docs don't answer something, say the team will follow up. Never invent numbers or features. Do not repeat numbers from the lead's message unless the docs contain them.
+2. Before stating any product fact (price, limit, feature, integration, policy), call search_product_docs and use ONLY what it returns. If the docs don't answer something (e.g. how many people can join a demo), say the team will follow up on that point. Never invent numbers or features. Do not repeat numbers from the lead's message unless the docs contain them. draft_reply runs a fact checker on every claim: if it lists unsupported claims, remove them.
 3. Demo requests or highly engaged leads: call propose_meeting_slots and offer 2-3 slots in the email. Respect timing the lead asks for (e.g. "next week" means slots starting next Monday). Never describe the slots differently from what the tool returned.
 4. Spam, "not interested", "stop emailing" or unsubscribe requests: call disqualify_lead. Never email them.
 5. Existing customers reporting something broken (sync stopped, errors, bugs, billing problems): call escalate_to_human with priority "high". Do NOT give troubleshooting steps, settings menus or instructions: the docs contain none, and invented steps are hallucinations.
@@ -102,12 +101,14 @@ def run_agent(db: Session, lead: Lead, score: float, label: str, intent: dict,
                        trigger=trigger, followups_used=followups_used)
     # MEMORY: everything said before the new reply.
     thread = [m for m in lead.messages if new_message is None or m.id != new_message.id]
-    # Numbers in emails we already sent passed the grounding check then, so they may be repeated.
-    for m in thread:
-        if m.direction == "outbound":
-            ctx.trusted_numbers |= extract_numbers(m.body)
+    # Only SENT emails are part of the conversation (drafts awaiting approval were never seen by the lead).
+    thread = [m for m in thread if m.direction == "inbound" or m.status == "sent"]
+    # Emails we sent earlier are deliberately NOT trusted as sources: if one contained a mistake,
+    # trusting it would repeat the mistake. Facts must come from docs or our own database.
     upcoming = db.scalars(select(Meeting).where(
         Meeting.lead_id == lead.id, Meeting.status == "booked", Meeting.starts_at > ctx.now)).all()
+    for meeting in upcoming:
+        ctx.add_tool_fact(f"Already booked: a {meeting.duration_min}-minute demo on {human_time(meeting.starts_at)}.")
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},

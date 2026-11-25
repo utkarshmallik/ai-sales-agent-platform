@@ -15,6 +15,14 @@ COLUMN_MIGRATIONS = [
     "ALTER TABLE leads ADD COLUMN IF NOT EXISTS stage VARCHAR(30) NOT NULL DEFAULT 'new'",
     # Phase 10: why the scheduler skipped a due follow-up.
     "ALTER TABLE scheduled_actions ADD COLUMN IF NOT EXISTS skip_reason TEXT",
+    # Phase 11: human approval of outbound emails.
+    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS risk_reasons TEXT[]",
+    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS sent_at TIMESTAMPTZ",
+    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ",
+    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS review_note TEXT",
+    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS edited BOOLEAN NOT NULL DEFAULT false",
+    # Emails sent before Phase 11 have no sent_at: use their creation time.
+    "UPDATE messages SET sent_at = created_at WHERE direction = 'outbound' AND status = 'sent' AND sent_at IS NULL",
 ]
 
 OUTCOME_TO_STAGE = {"reply_drafted": "contacted", "escalated": "escalated", "disqualified": "disqualified"}

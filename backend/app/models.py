@@ -207,10 +207,18 @@ class Message(Base):
     direction: Mapped[str] = mapped_column(String(10))   # inbound / outbound
     subject: Mapped[str | None] = mapped_column(String(300))
     body: Mapped[str] = mapped_column(Text)
-    # inbound: received. outbound: sent (simulated: nothing leaves this machine yet).
+    # inbound: received.
+    # outbound: pending_approval -> sent / rejected, or superseded by a newer draft.
+    # (Sending is simulated in mailer.py: nothing leaves this machine.)
     status: Mapped[str] = mapped_column(String(20))
     agent_run_id: Mapped[int | None] = mapped_column(ForeignKey("agent_runs.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Phase 11: human review
+    risk_reasons: Mapped[list[str] | None] = mapped_column(ARRAY(Text))  # why it needed approval
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_note: Mapped[str | None] = mapped_column(Text)
+    edited: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # human changed it
 
     lead: Mapped[Lead] = relationship(back_populates="messages")
 

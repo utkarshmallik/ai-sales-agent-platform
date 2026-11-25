@@ -6,13 +6,13 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, contains_eager, selectinload
 
-from app import rag, tasks
+from app import guardrails, mailer, rag, tasks
 from app.db import Base, SessionLocal, engine, get_db
 from app.migrations import backfill_conversations, run_column_migrations
 from app.models import AgentRun, DocChunk, Lead, LeadResult, Meeting, Message, ScheduledAction
 from app.schemas import (
-    AgentRunOut, ChunkOut, ChunkResult, IngestResponse, LeadCreate, LeadOut, LeadQueued,
-    MeetingOut, MessageIn, MessageOut, ScheduledActionOut, Stats,
+    AgentRunOut, ApprovalItem, ApproveIn, ChunkOut, ChunkResult, IngestResponse, LeadCreate,
+    LeadOut, LeadQueued, MeetingOut, MessageIn, MessageOut, RejectIn, ScheduledActionOut, Stats,
 )
 
 
@@ -133,6 +133,9 @@ def stats(db: Session = Depends(get_db)):
     outcomes = db.execute(select(AgentRun.outcome, func.count())
                           .where(AgentRun.id.in_(latest)).group_by(AgentRun.outcome)).all()
     action_counts = count_by(ScheduledAction.status)
+    email_counts = {s: n for s, n in db.execute(
+        select(Message.status, func.count()).where(Message.direction == "outbound")
+        .group_by(Message.status)).all()}
     avg_steps, avg_tokens = db.execute(
         select(func.avg(AgentRun.steps_count), func.avg(AgentRun.total_tokens))
         .where(AgentRun.id.in_(latest))).one()
@@ -152,6 +155,10 @@ def stats(db: Session = Depends(get_db)):
         followups_pending=action_counts.get("pending", 0),
         followups_sent=action_counts.get("done", 0),
         followups_skipped=action_counts.get("skipped", 0),
+        autonomy_mode=guardrails.autonomy_mode(),
+        approvals_pending=email_counts.get("pending_approval", 0),
+        emails_by_status=email_counts,
+        emails_edited=db.scalar(select(func.count()).select_from(Message).where(Message.edited.is_(True))),
     )
 
 
@@ -200,6 +207,58 @@ def upcoming_meetings(db: Session = Depends(get_db)):
         .order_by(Meeting.starts_at)
     ).all()
     return [MeetingOut.model_validate(m).model_copy(update={"lead_name": name}) for m, name in rows]
+
+
+# ---------------------------------------------------------------- human approval inbox
+
+@app.get("/approvals", response_model=list[ApprovalItem])
+def approval_inbox(db: Session = Depends(get_db)):
+    """Drafts waiting for a human, oldest first (first in, first reviewed)."""
+    rows = db.execute(
+        select(Message, Lead, LeadResult).join(Lead, Lead.id == Message.lead_id)
+        .outerjoin(LeadResult, LeadResult.lead_id == Lead.id)
+        .where(Message.status == "pending_approval").order_by(Message.id)
+    ).all()
+    # Message fields come from one table and lead fields from others, so combine them explicitly.
+    return [ApprovalItem(**MessageOut.model_validate(m).model_dump(),
+                         lead_name=lead.name, lead_email=lead.email,
+                         score_label=result.score_label if result else None,
+                         intent=result.intent if result else None)
+            for m, lead, result in rows]
+
+
+def _pending_draft(db: Session, message_id: int) -> Message:
+    message = db.get(Message, message_id)
+    if message is None:
+        raise HTTPException(status_code=404, detail="Message not found")
+    if message.status != "pending_approval":
+        raise HTTPException(status_code=409, detail=f"Message is {message.status}, not awaiting approval")
+    return message
+
+
+@app.post("/messages/{message_id}/approve", response_model=MessageOut)
+def approve_message(message_id: int, review: ApproveIn, db: Session = Depends(get_db)):
+    """A human approves the draft, optionally editing it first. Then it is sent."""
+    message = _pending_draft(db, message_id)
+    if review.subject is not None and review.subject != message.subject:
+        message.subject, message.edited = review.subject, True
+    if review.body is not None and review.body != message.body:
+        message.body, message.edited = review.body, True
+    message.reviewed_at, message.review_note = func.now(), review.note
+    mailer.send(message, db.get(Lead, message.lead_id).email)
+    db.commit()
+    db.refresh(message)
+    return message
+
+
+@app.post("/messages/{message_id}/reject", response_model=MessageOut)
+def reject_message(message_id: int, review: RejectIn, db: Session = Depends(get_db)):
+    """A human blocks the draft. It is never sent; the note records why (useful for evaluation)."""
+    message = _pending_draft(db, message_id)
+    message.status, message.reviewed_at, message.review_note = "rejected", func.now(), review.note
+    db.commit()
+    db.refresh(message)
+    return message
 
 
 # ---------------------------------------------------------------- follow-ups

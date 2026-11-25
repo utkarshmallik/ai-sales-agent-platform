@@ -13,6 +13,7 @@ from app.db import SessionLocal  # also loads .env
 from app.models import Lead, LeadResult, Meeting, Message, ScheduledAction
 from app.outreach import classify_intent
 from app.scoring import score_lead
+from app import guardrails, mailer
 from app.tools import IST, MAX_FOLLOWUPS
 
 log = logging.getLogger(__name__)
@@ -78,7 +79,32 @@ def followup_skip_reason(db, lead: Lead, action: ScheduledAction) -> str | None:
         return "lead replied after this follow-up was planned"
     if followups_sent(db, lead.id) >= MAX_FOLLOWUPS:
         return f"already sent {MAX_FOLLOWUPS} follow-ups"
+    awaiting = db.scalar(select(Message.id).where(
+        Message.lead_id == lead.id, Message.status == "pending_approval").limit(1))
+    if awaiting:
+        return "an earlier email is still awaiting human approval"  # don't nudge about an unsent email
     return None
+
+
+def deliver_draft(db, lead: Lead, run, score_label: str, was_corrected: bool) -> Message:
+    """Turn the agent's draft into an outbound message: sent now, or held for a human.
+    An older draft still waiting for approval is superseded: the lead must only ever get
+    the latest, most informed email."""
+    _supersede_pending_drafts(db, lead, f"replaced by a newer draft (run {run.id})")
+    reasons = guardrails.needs_approval(score_label, run.draft_body, was_corrected)
+    message = Message(lead_id=lead.id, direction="outbound", subject=run.draft_subject,
+                      body=run.draft_body, agent_run_id=run.id,
+                      status="pending_approval" if reasons else "sent", risk_reasons=reasons or None)
+    if not reasons:
+        mailer.send(message, lead.email)  # low risk: the agent sends on its own
+    db.add(message)
+    return message
+
+
+def _supersede_pending_drafts(db, lead: Lead, why: str) -> None:
+    for old in db.scalars(select(Message).where(
+            Message.lead_id == lead.id, Message.status == "pending_approval")):
+        old.status, old.review_note = "superseded", why
 
 
 def next_stage(outcome: str | None, trigger: str, has_meeting: bool, current: str = "new") -> str:
@@ -135,6 +161,8 @@ def _run_agent_job(lead_id: int, trigger: str, message_id: int | None = None,
                 for action in db.scalars(select(ScheduledAction).where(
                         ScheduledAction.lead_id == lead.id, ScheduledAction.status == "pending")):
                     action.status = "cancelled"
+                # A draft still waiting for approval answers an OLD state of the conversation.
+                _supersede_pending_drafts(db, lead, "the lead replied before it was approved")
 
             score, label = score_lead(lead)                  # Phase 2: ML, ~10 ms
             intent = classify_intent(text_to_classify)       # Phase 4: one LLM call, structured
@@ -144,11 +172,11 @@ def _run_agent_job(lead_id: int, trigger: str, message_id: int | None = None,
             if followup is not None:
                 followup.status = "done"
 
-            # The email the agent wrote becomes part of the thread.
-            # (Sending is simulated: nothing leaves this machine. Phase 11 adds human approval.)
+            # The email the agent wrote: send it now, or park it in the approval inbox.
             if run.draft_body:
-                db.add(Message(lead_id=lead.id, direction="outbound", subject=run.draft_subject,
-                               body=run.draft_body, status="sent", agent_run_id=run.id))
+                deliver_draft(db, lead, run, score_label=label, was_corrected=ctx.draft_rejections > 0)
+            elif run.outcome == "disqualified":
+                _supersede_pending_drafts(db, lead, "lead was disqualified")
 
             has_meeting = db.scalar(select(Meeting.id).where(
                 Meeting.lead_id == lead.id, Meeting.status == "booked",

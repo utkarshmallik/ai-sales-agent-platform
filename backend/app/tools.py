@@ -3,8 +3,9 @@
 Each tool = a Pydantic model for its arguments + a Python function.
 - The Pydantic model produces the JSON Schema we send to the LLM (so it knows how to call it)
   AND validates what the LLM sends back. One class, two jobs.
-- Guardrails (grounding, do-not-contact, length, one outcome per run) are enforced HERE in code.
-  The LLM can't talk its way around them: a rejected call returns an error the agent must fix.
+- Guardrails (grounding, fact check, do-not-contact, length, contact limits, one outcome per run)
+  are enforced HERE in code. The LLM can't talk its way around them: a rejected call returns an
+  error the agent must fix.
 """
 
 import json
@@ -13,11 +14,12 @@ from datetime import datetime, time, timedelta, timezone
 from typing import Callable, Literal
 
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import AgentRun, Lead, Meeting, ScheduledAction
+from app import guardrails
+from app.models import AgentRun, Lead, Meeting, Message, ScheduledAction
 from app.outreach import extract_numbers
 from app.rag import retrieve
 
@@ -29,6 +31,7 @@ MAX_DRAFT_REJECTIONS = 3
 MAX_FOLLOWUPS = 3            # nudges per lead with no reply; more than this is spammy
 MAX_FOLLOWUP_WORDS = 100     # nudges must be shorter than first emails
 FOLLOWUP_SEND_TIME = time(10, 0)
+MAX_EMAILS_PER_DAY = 3       # outbound emails (sent or awaiting approval) per lead per 24 hours
 OUTCOME_TOOLS = {"draft_reply", "escalate_to_human", "disqualify_lead"}
 DO_NOT_CONTACT_INTENTS = {"not_interested", "spam"}
 
@@ -48,8 +51,9 @@ class AgentContext:
     intent: str
     now: datetime = field(default_factory=lambda: datetime.now(IST))
     retrieved: dict[int, dict] = field(default_factory=dict)  # every doc chunk the agent has seen
-    # Numbers already proven safe: tool output (slot times, booking) and emails we already sent
-    # (those passed this same check when they were drafted).
+    # Facts that come from our own tools/database (slot times, bookings), with their numbers.
+    # Emails we sent earlier are NOT trusted: an error in one would be repeated forever.
+    tool_facts: list[str] = field(default_factory=list)
     trusted_numbers: set[str] = field(default_factory=set)
     outcome: str | None = None
     draft_rejections: int = 0
@@ -61,6 +65,14 @@ class AgentContext:
         """Numbers a draft may contain: from retrieved docs or trusted sources, nothing else."""
         doc_text = " ".join(c["chunk_text"] for c in self.retrieved.values())
         return extract_numbers(doc_text) | self.trusted_numbers
+
+    def add_tool_fact(self, fact: str) -> None:
+        self.tool_facts.append(fact)
+        self.trusted_numbers |= extract_numbers(fact)
+
+    def sources(self) -> list[str]:
+        """Everything the fact checker may treat as true."""
+        return [c["chunk_text"] for c in self.retrieved.values()] + self.tool_facts
 
 
 class ToolError(Exception):
@@ -139,8 +151,9 @@ def propose_meeting_slots(ctx: AgentContext, args: ProposeSlotsArgs) -> dict:
                     break  # one slot per day
         day += timedelta(days=1)
     labels = [human_time(s) for s in slots]
-    # Numbers the draft may use: the slot dates/times and the meeting length.
-    ctx.trusted_numbers |= extract_numbers(" ".join(labels)) | {str(SLOT_MINUTES)}
+    # The draft may use these slot dates/times and the meeting length.
+    if labels:
+        ctx.add_tool_fact(f"Free {SLOT_MINUTES}-minute demo slots: " + "; ".join(labels))
     return {"slots": [{"start": s.isoformat(), "label": label} for s, label in zip(slots, labels)],
             "duration_minutes": SLOT_MINUTES}
 
@@ -183,7 +196,8 @@ def book_meeting(ctx: AgentContext, args: BookMeetingArgs) -> dict:
     ctx.booked_meeting = meeting
     _cancel_pending_actions(ctx)  # booked: no follow-up nudge needed
     label = human_time(start)
-    ctx.trusted_numbers |= extract_numbers(label) | {str(SLOT_MINUTES)}
+    ctx.add_tool_fact(f"Booked: a {SLOT_MINUTES}-minute demo on {label}."
+                      + (" The lead's previous demo time was cancelled." if previous else ""))
     return {"booked": True, "label": label, "start": start.isoformat(),
             "duration_minutes": SLOT_MINUTES, "cancelled_previous": rescheduled}
 
@@ -198,7 +212,15 @@ def draft_reply(ctx: AgentContext, args: DraftReplyArgs) -> dict:
     if words > limit:
         _reject(ctx)
         raise ToolError(f"Body is {words} words; maximum is {limit}. Shorten it.")
-    # Guardrail 3 (hallucination check): every number must come from docs or tool results.
+    # Guardrail 3: contact limit, so a lead is never flooded.
+    since = ctx.now - timedelta(hours=24)
+    recent = ctx.db.scalar(select(func.count()).select_from(Message).where(
+        Message.lead_id == ctx.lead.id, Message.direction == "outbound",
+        Message.status.in_(("sent", "pending_approval")), Message.created_at >= since))
+    if recent >= MAX_EMAILS_PER_DAY:
+        raise ToolError(f"Contact limit: {recent} emails to this lead in the last 24 hours "
+                        f"(max {MAX_EMAILS_PER_DAY}). Call escalate_to_human instead.")
+    # Guardrail 4 (free): every number must come from docs or tool results.
     bad = sorted(extract_numbers(args.subject + " " + args.body) - ctx.allowed_numbers())
     if bad:
         _reject(ctx)
@@ -206,8 +228,18 @@ def draft_reply(ctx: AgentContext, args: DraftReplyArgs) -> dict:
                 if not ctx.retrieved else "")
         raise ToolError(f"Numbers not found in retrieved docs or tool results: {', '.join(bad)}. "
                         f"{hint}Remove them or use only facts you retrieved.")
+    # Guardrail 5 (one LLM call): every CLAIM must be supported by the sources, not just numbers.
+    check = guardrails.fact_check(ctx.sources(), args.subject, args.body)
+    ctx.run.llm_calls += 1
+    ctx.run.total_tokens += check.tokens
+    ctx.run.llm_latency_ms += check.latency_ms
+    if not check.ok:
+        _reject(ctx)
+        raise ToolError("Fact check failed. These claims are not supported by the docs or tool results: "
+                        + "; ".join(f'"{c}"' for c in check.unsupported_claims)
+                        + ". Remove them, or say the team will follow up on that point.")
     ctx.run.draft_subject, ctx.run.draft_body = args.subject, args.body
-    return {"saved": True, "words": words}
+    return {"saved": True, "words": words, "fact_check": "passed"}
 
 
 def _reject(ctx: AgentContext) -> None:
