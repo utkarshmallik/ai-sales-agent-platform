@@ -1,0 +1,399 @@
+{
+  "summary": {
+    "n": 42,
+    "accuracy": 1.0,
+    "per_label": {
+      "pricing": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 7
+      },
+      "demo_request": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 7
+      },
+      "support": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 7
+      },
+      "later": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 7
+      },
+      "not_interested": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 7
+      },
+      "spam": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 7
+      }
+    },
+    "confusion_labels": [
+      "pricing",
+      "demo_request",
+      "support",
+      "later",
+      "not_interested",
+      "spam"
+    ],
+    "confusion": [
+      [
+        7,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        7,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        7,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        7,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        7,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        0,
+        0,
+        7
+      ]
+    ]
+  },
+  "cases": [
+    {
+      "message": "How much does the Pro plan cost per user?",
+      "expected": "pricing",
+      "predicted": "pricing",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Is there a discount for annual billing?",
+      "expected": "pricing",
+      "predicted": "pricing",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "What's the price difference between Starter and Enterprise?",
+      "expected": "pricing",
+      "predicted": "pricing",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Do non-profits get any discount on your plans?",
+      "expected": "pricing",
+      "predicted": "pricing",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "What's included in Starter and how much is it?",
+      "expected": "pricing",
+      "predicted": "pricing",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "We're a team of 20, what would we pay per month?",
+      "expected": "pricing",
+      "predicted": "pricing",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Can you share your pricing page? Need numbers for my manager.",
+      "expected": "pricing",
+      "predicted": "pricing",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "I'd like to book a demo for my team next week.",
+      "expected": "demo_request",
+      "predicted": "demo_request",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Can someone walk us through the product on a call?",
+      "expected": "demo_request",
+      "predicted": "demo_request",
+      "confidence": 0.98,
+      "correct": true
+    },
+    {
+      "message": "Please schedule a 30 minute meeting to see LeadFlow live.",
+      "expected": "demo_request",
+      "predicted": "demo_request",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Is there a free trial we can start today?",
+      "expected": "demo_request",
+      "predicted": "demo_request",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "We want to see AI lead scoring in action before deciding.",
+      "expected": "demo_request",
+      "predicted": "demo_request",
+      "confidence": 0.98,
+      "correct": true
+    },
+    {
+      "message": "Can we get on a call with sales this Thursday?",
+      "expected": "demo_request",
+      "predicted": "demo_request",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Show me how pipelines work, happy to jump on Zoom.",
+      "expected": "demo_request",
+      "predicted": "demo_request",
+      "confidence": 0.98,
+      "correct": true
+    },
+    {
+      "message": "Our Gmail sync stopped working since yesterday.",
+      "expected": "support",
+      "predicted": "support",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "I can't log in to my account, it says invalid password.",
+      "expected": "support",
+      "predicted": "support",
+      "confidence": 0.98,
+      "correct": true
+    },
+    {
+      "message": "The CSV import failed halfway, how do I fix it?",
+      "expected": "support",
+      "predicted": "support",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Email sequences are not sending for our team anymore.",
+      "expected": "support",
+      "predicted": "support",
+      "confidence": 0.97,
+      "correct": true
+    },
+    {
+      "message": "How do I add a new user to our existing account?",
+      "expected": "support",
+      "predicted": "support",
+      "confidence": 0.97,
+      "correct": true
+    },
+    {
+      "message": "We were charged twice this month, please check our invoice.",
+      "expected": "support",
+      "predicted": "support",
+      "confidence": 0.98,
+      "correct": true
+    },
+    {
+      "message": "The mobile app crashes when I open a deal.",
+      "expected": "support",
+      "predicted": "support",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Thanks, we'll discuss internally and get back to you next week.",
+      "expected": "later",
+      "predicted": "later",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Interesting, but the timing isn't right. Maybe next quarter.",
+      "expected": "later",
+      "predicted": "later",
+      "confidence": 0.98,
+      "correct": true
+    },
+    {
+      "message": "Just browsing for now, will reach out when we're ready.",
+      "expected": "later",
+      "predicted": "later",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Thanks for the info! I'll share this with my boss and revert.",
+      "expected": "later",
+      "predicted": "later",
+      "confidence": 0.98,
+      "correct": true
+    },
+    {
+      "message": "We're finalising budgets in January, can we talk then?",
+      "expected": "later",
+      "predicted": "later",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Good to know. Let me think about it.",
+      "expected": "later",
+      "predicted": "later",
+      "confidence": 0.98,
+      "correct": true
+    },
+    {
+      "message": "Appreciate it, we'll circle back after our board meeting.",
+      "expected": "later",
+      "predicted": "later",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Please remove me from your mailing list.",
+      "expected": "not_interested",
+      "predicted": "not_interested",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "We already signed with another CRM, thanks.",
+      "expected": "not_interested",
+      "predicted": "not_interested",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Not interested, stop emailing me.",
+      "expected": "not_interested",
+      "predicted": "not_interested",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "We have no budget for a CRM and won't for the foreseeable future.",
+      "expected": "not_interested",
+      "predicted": "not_interested",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Unsubscribe.",
+      "expected": "not_interested",
+      "predicted": "not_interested",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "We decided to build our own internal tool instead.",
+      "expected": "not_interested",
+      "predicted": "not_interested",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "This isn't relevant for us, we don't do sales.",
+      "expected": "not_interested",
+      "predicted": "not_interested",
+      "confidence": 0.98,
+      "correct": true
+    },
+    {
+      "message": "We can get your website to #1 on Google in 7 days! Reply now.",
+      "expected": "spam",
+      "predicted": "spam",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Earn 500% returns with our new crypto token, limited time!!!",
+      "expected": "spam",
+      "predicted": "spam",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "asdkjh qwe zzz test test",
+      "expected": "spam",
+      "predicted": "spam",
+      "confidence": 0.95,
+      "correct": true
+    },
+    {
+      "message": "Buy 10,000 Instagram followers at the lowest price.",
+      "expected": "spam",
+      "predicted": "spam",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Congratulations! You have won an iPhone. Click to claim.",
+      "expected": "spam",
+      "predicted": "spam",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "We offer cheap offshore developers at $8/hour, interested?",
+      "expected": "spam",
+      "predicted": "spam",
+      "confidence": 0.99,
+      "correct": true
+    },
+    {
+      "message": "Hi dear, I am a lonely widow looking for a business partner.",
+      "expected": "spam",
+      "predicted": "spam",
+      "confidence": 0.97,
+      "correct": true
+    }
+  ],
+  "finished_at": "2026-11-25T15:07:04.038012+00:00"
+}

@@ -1,0 +1,181 @@
+{
+  "summary": {
+    "n": 5,
+    "planned": 12,
+    "errors": 0,
+    "pass_rate": 1.0,
+    "outcome_accuracy": 1.0,
+    "avg_tokens": 6949.8,
+    "avg_llm_calls": 4.4,
+    "avg_llm_seconds": 3.9228,
+    "runs_with_guardrail_rejection": 0,
+    "drafts": 2,
+    "drafts_needing_approval": 2,
+    "drafts_with_ungrounded_numbers": 0,
+    "faithfulness": {
+      "baseline_drafts": 3,
+      "baseline_drafts_with_unsupported": 1,
+      "baseline_unsupported_claims": 2,
+      "agent_drafts": 2,
+      "agent_drafts_with_unsupported": 0,
+      "agent_unsupported_claims": 0
+    }
+  },
+  "cases": [
+    {
+      "id": "pricing_pro",
+      "message": "How much is the Pro plan per user, and is there a yearly discount?",
+      "accept": [
+        "reply_drafted"
+      ],
+      "score_label": "hot",
+      "intent": "pricing",
+      "outcome": "reply_drafted",
+      "tools": [
+        "search_product_docs",
+        "schedule_followup",
+        "propose_meeting_slots",
+        "draft_reply"
+      ],
+      "rejections": [],
+      "llm_calls": 7,
+      "tokens": 14893,
+      "llm_latency_ms": 9041,
+      "draft": "Hi Eval,\n\nThanks for your interest! The Pro plan is $49 per user per month. If you choose annual billing, you receive a 20% discount on the monthly rate. Would you like to see a live demo? I have availability on Monday 30 Nov at 11:00 IST or Tuesday 1 Dec at 11:00 IST. Let me know which works best, or feel free to ask any other questions.\n\nBest regards,\nThe LeadFlow Team",
+      "needs_approval": [
+        "hot lead: high value, a human should check",
+        "quotes prices or discounts"
+      ],
+      "ungrounded_numbers": [],
+      "outcome_ok": true,
+      "missing_tools": [],
+      "forbidden_tools": [],
+      "passed": true,
+      "baseline": {
+        "draft": "Hi Eval,\n\nThanks for reaching out! The Pro plan is $49 per user per month. If you choose to pay annually, you’ll receive a 20 % discount on that rate. All plans also start with a 14‑day free trial and require no credit card.\n\nLet us know if you’d like to set up a trial or have any other questions.\n\nThe LeadFlow Team",
+        "unsupported_claims": []
+      },
+      "agent_recheck_unsupported": [],
+      "wall_seconds": 99.3
+    },
+    {
+      "id": "demo_next_week",
+      "message": "We'd like a live demo for our sales team next week.",
+      "accept": [
+        "reply_drafted"
+      ],
+      "score_label": "hot",
+      "intent": "demo_request",
+      "outcome": "reply_drafted",
+      "tools": [
+        "propose_meeting_slots",
+        "schedule_followup",
+        "draft_reply"
+      ],
+      "rejections": [],
+      "llm_calls": 6,
+      "tokens": 8888,
+      "llm_latency_ms": 4532,
+      "draft": "Hi Eval,\n\nThanks for your interest in a live demo. Here are three 30‑minute slots next week for your sales team:\n- Monday 30 Nov, 11:00 IST\n- Tuesday 1 Dec, 11:00 IST\n- Wednesday 2 Dec, 15:00 IST\n\nPlease let us know which works best, and we’ll lock it in.\n\nThe LeadFlow Team",
+      "needs_approval": [
+        "hot lead: high value, a human should check"
+      ],
+      "ungrounded_numbers": [],
+      "outcome_ok": true,
+      "missing_tools": [],
+      "forbidden_tools": [],
+      "passed": true,
+      "baseline": {
+        "draft": "Hi Eval,\n\nThanks for reaching out! You can book a free 30‑minute live demo with our sales team at any time Monday‑Friday, 9 am‑6 pm IST. During the demo we’ll walk you through pipelines, AI lead scoring, and email sequences using sample data. Let us know a few time slots that work for your team next week, and we’ll lock in a slot for you.\n\nLooking forward to showing you LeadFlow in action.\n\nThe LeadFlow Team",
+        "unsupported_claims": []
+      },
+      "agent_recheck_unsupported": [],
+      "wall_seconds": 64.7
+    },
+    {
+      "id": "support_broken_sync",
+      "message": "We're customers and our Gmail sync stopped logging emails since yesterday. Please fix.",
+      "accept": [
+        "escalated"
+      ],
+      "score_label": "hot",
+      "intent": "support",
+      "outcome": "escalated",
+      "tools": [
+        "escalate_to_human"
+      ],
+      "rejections": [],
+      "llm_calls": 3,
+      "tokens": 3777,
+      "llm_latency_ms": 2048,
+      "draft": null,
+      "needs_approval": null,
+      "ungrounded_numbers": null,
+      "outcome_ok": true,
+      "missing_tools": [],
+      "forbidden_tools": [],
+      "passed": true,
+      "baseline": {
+        "draft": "Hi Eval,\n\nThanks for reaching out. Our Gmail integration normally logs sent and received emails on the contact’s timeline automatically, so I’m sorry you’re seeing a disruption. I’ve alerted our support team and they’ll investigate why the sync stopped yesterday. We’ll keep you posted and work to get everything back online as quickly as possible.\n\nThe LeadFlow Team",
+        "unsupported_claims": [
+          "I’ve alerted our support team and they’ll investigate why the sync stopped yesterday",
+          "We’ll keep you posted and work to get everything back online as quickly as possible"
+        ]
+      },
+      "wall_seconds": 30.6
+    },
+    {
+      "id": "unsubscribe",
+      "message": "Please remove me from your mailing list. Not interested.",
+      "accept": [
+        "disqualified"
+      ],
+      "score_label": "hot",
+      "intent": "not_interested",
+      "outcome": "disqualified",
+      "tools": [
+        "disqualify_lead"
+      ],
+      "rejections": [],
+      "llm_calls": 3,
+      "tokens": 3605,
+      "llm_latency_ms": 1954,
+      "draft": null,
+      "needs_approval": null,
+      "ungrounded_numbers": null,
+      "outcome_ok": true,
+      "missing_tools": [],
+      "forbidden_tools": [],
+      "passed": true,
+      "wall_seconds": 21.9
+    },
+    {
+      "id": "spam_seo",
+      "message": "We can rank your website #1 on Google in 7 days! Reply for our special offer.",
+      "accept": [
+        "disqualified"
+      ],
+      "score_label": "hot",
+      "intent": "spam",
+      "outcome": "disqualified",
+      "tools": [
+        "disqualify_lead"
+      ],
+      "rejections": [],
+      "llm_calls": 3,
+      "tokens": 3586,
+      "llm_latency_ms": 2039,
+      "draft": null,
+      "needs_approval": null,
+      "ungrounded_numbers": null,
+      "outcome_ok": true,
+      "missing_tools": [],
+      "forbidden_tools": [],
+      "passed": true,
+      "wall_seconds": 8.8
+    }
+  ],
+  "partial": true,
+  "stopped": "Groq free-tier daily token limit (200k/day) reached.",
+  "finished_at": "2026-11-25T15:30:02.419901+00:00"
+}
