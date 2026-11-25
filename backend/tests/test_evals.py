@@ -69,6 +69,17 @@ def test_intent_and_agent_labels_are_valid():
 
 # ---------------------------------------------------------------- report
 
+def test_evals_endpoint_serves_summaries(tmp_path, monkeypatch):
+    """The dashboard's Learning & evals tab reads GET /evals (Phase 13)."""
+    from fastapi.testclient import TestClient
+    from app import main
+    (tmp_path / "intent.json").write_text(json.dumps(
+        {"summary": {"n": 2, "accuracy": 0.5, "per_label": {}}, "cases": []}), encoding="utf-8")
+    monkeypatch.setattr(main, "EVAL_RESULTS_DIR", tmp_path)
+    body = TestClient(main.app).get("/evals").json()
+    assert body == {"retrieval": None, "intent": {"n": 2, "accuracy": 0.5}, "agent": None}
+
+
 def test_report_renders_from_results(tmp_path):
     results = tmp_path / "results"
     results.mkdir()

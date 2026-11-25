@@ -219,7 +219,7 @@ This file explains the project in simple English: first the big picture, then **
   - *Is 42/42 on intent believable?* Not fully: I wrote the messages myself, so they are clearer than real email. Real accuracy needs real, messy, labelled replies.
 
 ### `backend/tests/` and `backend/pytest.ini`
-- **What:** 103 tests, none of which call the real LLM.
+- **What:** 104 tests, none of which call the real LLM.
   - Phase 1–7: `test_api`, `test_scoring`, `test_rag`, `test_outreach`.
   - `test_agent`: a *scripted* fake LLM replays tool calls. It checks a wrong price gets rejected and fixed, a not-interested lead can't be emailed, and the safety net escalates.
   - `test_conversation` (replies, booking, stages), `test_followups` (skip rules, SKIP LOCKED claim, business hours), `test_guardrails` (judge fails closed, contact limit, approval inbox).
@@ -236,16 +236,23 @@ This file explains the project in simple English: first the big picture, then **
 - **Why:** Fast dev server with hot reload; the proxy means the browser sees one origin, so no CORS setup is needed.
 - **Interview question:** *What is CORS?* A browser rule: a page from origin A can't read responses from origin B unless B allows it with headers. Our proxy makes everything look like origin A.
 
-### `frontend/src/main.jsx`, `App.jsx`, `api.js`, `components/*`
+### `frontend/src/main.jsx`, `App.jsx`, `api.js`, `components/*` (dashboard v2, Phase 13)
 - **`main.jsx`:** mounts `<App />` into `<div id="root">`.
-- **`App.jsx`:** owns shared state (`leads`, `stats`, `filters`, `selectedId`, `error`); `useEffect` fetches immediately then every 3 s and **clears the timer** on re-run.
-- **`api.js`:** every `fetch` call in one place; converts FastAPI errors (incl. 422 lists) into readable messages.
-- **`StatsCards.jsx`:** six summary cards from `/stats`.
-- **`LeadsTable.jsx`:** the leads table, label/intent filters, coloured score badges; clicking a row selects it.
-- **`LeadForm.jsx`:** controlled inputs, one `handleChange`, POSTs a lead and opens it so you can watch it process.
-- **`LeadDetail.jsx`:** one lead's status, score, intent, drafted message, grounding badges, retry button, and the RAG chunks used (fetched only when the chunk ids change).
+- **`App.jsx`:** owns shared state (`tab`, `leads`, `stats`, `filters`, `selectedId`, `error`). `useEffect` fetches immediately, then every 3 s, and **clears the timer** on re-run. There are four **tabs**; `tab` is just a piece of state, so no router library is needed. The Approvals tab shows a red counter from `stats.approvals_pending`.
+- **`api.js`:** every `fetch` call in one place, with a `post()` helper. It turns FastAPI errors (including 422 lists) into readable messages.
+- **`StatsCards.jsx`:** agent-era cards: funnel, demos booked, awaiting approval, follow-ups, escalated/disqualified, tokens per run.
+- **`LeadsTable.jsx`:** the leads table with filters, score badges and a **stage** badge (`StageBadge`, which shows won/lost once the deal is closed).
+- **`LeadForm.jsx`:** controlled inputs. It POSTs a lead and opens it, so you can watch the agent work.
+- **`LeadDetail.jsx`:** one lead's profile, score, intent and stage, plus the "send as lead" box (simulates a reply, and the agent answers), the Won/Lost buttons and a retry. It re-fetches the thread and trace only when the lead's `status` or `stage` changes, not on every poll.
+- **`ConversationThread.jsx`:** email bubbles (lead left, agent right) with sent / pending / rejected status, approval reasons and reviewer notes.
+- **`AgentTrace.jsx`:** every run, collapsible with HTML `<details>`, newest open: trigger, outcome, tokens, the agent's own summary, the lessons it saw, and each tool call with arguments and result. Rejected steps are red, so you can *see* a guardrail stop a draft and the agent fix it.
+- **`ApprovalsInbox.jsx`:** polls `/approvals`. Each `ApprovalCard` keeps its own edit state, keyed by message id, so polling doesn't wipe what you're typing. Approve sends only the fields you changed. Reject needs a note, and that note becomes a lesson for the agent.
+- **`MeetingsPage.jsx`:** upcoming demos and all follow-ups with status and skip reason, plus a "Due now" button to demo the scheduler.
+- **`LearningPage.jsx`:** lessons in use, label counts with progress towards the 30-label minimum, the last champion-vs-challenger result, and eval summary cards from the new `GET /evals`.
 - **`index.css`:** plain CSS with colour variables; layout stacks on small screens.
 - **Interview questions:**
+  - *Why do approval cards keep their own state when the list refreshes every 3 s?* React keeps a component's state as long as it renders at the same place with the same `key`. The key is the message id, so a new poll result doesn't reset a half-edited draft.
+  - *Why not fetch the trace on every poll?* It only changes when the agent finishes. Using `status|stage` as the effect dependency avoids dozens of useless requests.
   - *Props vs state?* State = data a component owns and can change (`useState`). Props = data passed down from a parent (read-only for the child).
   - *What is a controlled input?* Its value comes from React state and every keystroke updates the state. React is the single source of truth.
   - *Why the `key` prop in lists?* Lets React match list items between renders, so it updates only what changed.
@@ -359,7 +366,7 @@ Test each layer separately with labelled data: **retrieval** (hit@k, MRR), **cla
 | Retrieval quality | **hit@1 91%, hit@5 100%, MRR 0.94** on 32 labelled questions |
 | Agent scenarios | **5/5 passed** (partial run of 12; Groq daily limit) |
 | Faithfulness | Phase 4 pipeline: 1 of 3 emails had invented claims; agent: 0 of 2, escalated the risky case |
-| Tests | **103 pytest tests**, no real LLM calls |
+| Tests | **104 pytest tests**, no real LLM calls |
 
 ## 5. Real problems you solved (great "tell me about a challenge" stories)
 

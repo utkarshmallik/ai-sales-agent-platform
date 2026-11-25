@@ -28,7 +28,7 @@ export default function LeadsTable({ leads, filters, onFiltersChange, selectedId
         <table>
           <thead>
             <tr>
-              <th>Name</th><th>Company</th><th>Score</th><th>Intent</th><th>Status</th>
+              <th>Name</th><th>Company</th><th>Score</th><th>Intent</th><th>Stage</th><th>Job</th>
             </tr>
           </thead>
           <tbody>
@@ -42,6 +42,7 @@ export default function LeadsTable({ leads, filters, onFiltersChange, selectedId
                 <td className="muted">{lead.company || "–"}</td>
                 <td><ScoreBadge result={lead.result} /></td>
                 <td>{lead.result?.intent ?? "–"}</td>
+                <td><StageBadge lead={lead} /></td>
                 <td><span className={`status status-${lead.status}`}>{lead.status}</span></td>
               </tr>
             ))}
@@ -50,6 +51,13 @@ export default function LeadsTable({ leads, filters, onFiltersChange, selectedId
       )}
     </section>
   );
+}
+
+// Sales funnel stage. A recorded real outcome (won/lost) is shown instead once the deal is closed.
+export function StageBadge({ lead }) {
+  if (lead.converted === true) return <span className="stage stage-won">won</span>;
+  if (lead.converted === false) return <span className="stage stage-lost">lost</span>;
+  return <span className={`stage stage-${lead.stage}`}>{lead.stage.replace("_", " ")}</span>;
 }
 
 // Coloured pill: score + hot/warm/cold. `?.` = "if result exists" (it's null until processed).

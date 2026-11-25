@@ -1,26 +1,52 @@
 import { useEffect, useState } from "react";
-import { getChunks, retryLead } from "../api.js";
+import { getAgentRuns, getMessages, recordOutcome, retryLead, sendReply } from "../api.js";
+import { StageBadge } from "./LeadsTable.jsx";
+import ConversationThread from "./ConversationThread.jsx";
+import AgentTrace from "./AgentTrace.jsx";
 
-// Side panel for one lead: its message, AI results, drafted email and the doc chunks it was built from.
-export default function LeadDetail({ lead, onClose, onRetried }) {
-  const [chunks, setChunks] = useState([]);
+// Side panel for one lead: profile, ML + intent, the email thread, the agent's decision trace,
+// a box to simulate the lead replying, and won/lost buttons (the learning loop's best label).
+export default function LeadDetail({ lead, onClose, onChanged }) {
+  const [messages, setMessages] = useState([]);
+  const [runs, setRuns] = useState([]);
+  const [reply, setReply] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const result = lead.result;
-  // Turn the id list into a string so the effect below only re-runs when the ids really change
-  // (a new array arrives every 3 s from polling, even when the contents are the same).
-  const chunkKey = result?.retrieved_chunk_ids?.join(",") || "";
 
-  useEffect(() => {
-    if (!chunkKey) {
-      setChunks([]);
-      return;
+  // Thread and trace only change when the agent finishes something, i.e. when the lead's job
+  // status or stage changes. Re-fetching them on every 3-second poll would be wasted work.
+  const version = `${lead.id}|${lead.status}|${lead.stage}`;
+  async function loadDetails() {
+    try {
+      const [m, r] = await Promise.all([getMessages(lead.id), getAgentRuns(lead.id)]);
+      setMessages(m);
+      setRuns(r);
+    } catch (e) {
+      setError(e.message);
     }
-    getChunks(chunkKey.split(",")).then(setChunks).catch(() => setChunks([]));
-  }, [chunkKey]);
-
-  async function handleRetry() {
-    await retryLead(lead.id);
-    onRetried();
   }
+  useEffect(() => {
+    setError("");
+    loadDetails();
+  }, [version]);
+
+  // Shared wrapper for the buttons: disable while waiting, show errors (e.g. 409 "agent busy").
+  async function act(action) {
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+      onChanged();       // refresh the table and stats
+      await loadDetails();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const working = lead.status === "new" || lead.status === "processing";
 
   return (
     <section className="panel">
@@ -34,57 +60,59 @@ export default function LeadDetail({ lead, onClose, onRetried }) {
       <p className="muted">
         {lead.total_visits} visits · {lead.time_on_site} s on site · {lead.pages_per_visit} pages/visit · {lead.last_activity || "–"}
       </p>
-      <blockquote>{lead.message || <span className="muted">No message</span>}</blockquote>
 
-      <p>Status: <span className={`status status-${lead.status}`}>{lead.status}</span></p>
+      <div className="facts">
+        <div><span className="muted">Score</span>
+          {result ? <span className={`badge ${result.score_label}`}>{result.score.toFixed(1)} {result.score_label}</span> : "–"}
+        </div>
+        <div><span className="muted">Intent</span>
+          {result ? `${result.intent} (${Math.round(result.intent_confidence * 100)}%)` : "–"}
+        </div>
+        <div><span className="muted">Stage</span><StageBadge lead={lead} /></div>
+      </div>
+
+      <p>Job: <span className={`status status-${lead.status}`}>{lead.status}</span>
+        {working && <span className="muted"> · the agent is working… (updates every 3 s)</span>}
+      </p>
 
       {lead.status === "failed" && (
         <div className="error">
           {lead.error}
-          <div><button onClick={handleRetry}>Retry</button></div>
+          <div><button disabled={busy} onClick={() => act(() => retryLead(lead.id))}>Retry</button></div>
         </div>
       )}
+      {error && <div className="error">{error}</div>}
 
-      {(lead.status === "new" || lead.status === "processing") && (
-        <p className="muted">Waiting for the background worker… (updates every 3 s)</p>
-      )}
+      <h3>Conversation</h3>
+      <ConversationThread messages={messages} />
 
-      {result && (
-        <>
-          <div className="facts">
-            <div><span className="muted">Score</span><span className={`badge ${result.score_label}`}>{result.score.toFixed(1)} {result.score_label}</span></div>
-            <div><span className="muted">Intent</span>{result.intent} ({Math.round(result.intent_confidence * 100)}%)</div>
-            <div><span className="muted">LLM time</span>{(result.llm_latency_ms / 1000).toFixed(1)} s</div>
-          </div>
+      {/* Simulate the lead answering our email: the agent wakes up and replies. */}
+      <div className="reply-box">
+        <textarea
+          rows={2}
+          placeholder={`Write a reply as ${lead.name.split(" ")[0]}, e.g. "Tuesday 11:00 works for me"`}
+          value={reply}
+          onChange={(e) => setReply(e.target.value)}
+        />
+        <button
+          disabled={busy || working || !reply.trim()}
+          onClick={() => act(async () => { await sendReply(lead.id, reply.trim()); setReply(""); })}
+        >
+          Send as lead
+        </button>
+      </div>
 
-          <h3>Drafted message</h3>
-          {result.drafted_message ? (
-            <>
-              <p>
-                {result.grounded
-                  ? <span className="badge ok">✓ all numbers found in docs</span>
-                  : <span className="badge bad">✗ unverified numbers</span>}
-                {result.regenerated && <span className="badge warn">regenerated once</span>}
-              </p>
-              <pre className="draft">{result.drafted_message}</pre>
-            </>
-          ) : (
-            <p className="muted">No draft: we don't reply to "{result.intent}" leads.</p>
-          )}
+      <h3>Deal outcome</h3>
+      <p className="muted small">Recorded by the sales team. Used as the training label when the model is retrained.</p>
+      <div className="button-row">
+        <button className="good" disabled={busy || lead.converted === true}
+                onClick={() => act(() => recordOutcome(lead.id, true))}>Won</button>
+        <button className="danger" disabled={busy || lead.converted === false}
+                onClick={() => act(() => recordOutcome(lead.id, false))}>Lost</button>
+      </div>
 
-          {chunks.length > 0 && (
-            <>
-              <h3>Doc chunks used (RAG context)</h3>
-              {chunks.map((c) => (
-                <details key={c.id} className="chunk">
-                  <summary>#{c.id} · {c.doc_name}</summary>
-                  <p>{c.chunk_text}</p>
-                </details>
-              ))}
-            </>
-          )}
-        </>
-      )}
+      <h3>Agent decision trace</h3>
+      <AgentTrace runs={runs} />
     </section>
   );
 }

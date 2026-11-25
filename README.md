@@ -73,7 +73,7 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/admin/ingest
 
 **Try the agent on one lead** and print its full decision trace: `.venv\Scripts\python -m app.agent <lead_id>`
 
-**Tests:** `.venv\Scripts\python -m pytest` from `backend\` (103 tests, no real LLM calls; Postgres running, docs ingested).
+**Tests:** `.venv\Scripts\python -m pytest` from `backend\` (104 tests, no real LLM calls; Postgres running, docs ingested).
 
 **Evaluation:** `.venv\Scripts\python -m evals.run` writes [`backend/evals/report.md`](backend/evals/report.md).
 
@@ -121,6 +121,7 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/admin/ingest
 | POST | `/messages/{id}/approve` · `/reject` | Send (optionally edited) or block a draft, with a note |
 | GET | `/meetings` · `/scheduled-actions` | Booked demos · planned follow-ups |
 | GET | `/learning` | Reviewer lessons in use, label counts, last retrain result |
+| GET | `/evals` | Latest evaluation summaries (for the dashboard) |
 | GET | `/stats` | Funnel, outcomes, follow-ups, approvals, cost |
 | POST | `/admin/ingest` · GET `/search` · `/chunks` | RAG: load docs, search, show chunks |
 | POST | `/admin/scheduled-actions/{id}/due-now` | Demo helper: make a follow-up due now |
@@ -137,8 +138,8 @@ backend/app/
 backend/ml/          train_model.py, retrain.py, model.joblib, metrics.json, retrain_history.json
 backend/evals/       datasets.py, metrics.py, run.py, report.py, report.md, results/
 backend/docs/        6 LeadFlow CRM product docs (the only source of product facts)
-backend/tests/       103 pytest tests
-frontend/src/        React dashboard
+backend/tests/       104 pytest tests
+frontend/src/        React dashboard: Leads (thread + agent trace), Approvals, Meetings, Learning & evals
 LEARN.md             every file and concept explained, with interview questions
 ```
 
@@ -148,6 +149,6 @@ LEARN.md             every file and concept explained, with interview questions
 - **The fact-check judge is an LLM.** It can miss things, and the agent's faithfulness score uses the same judge, so that number is partly circular. The pipeline baseline is the independent comparison.
 - **Learning data is tiny:** 9 labelled leads, so retraining is refused below 30 labels. The pipeline, rule and history are in place for when the data arrives.
 - **Groq free tier:** 8k tokens/minute and 200k tokens/day. The client waits out 429s, and the eval stops cleanly and resumes.
-- **The dashboard** still shows Phase 7 views (leads, scores, drafts). Agent trace, approvals and meetings are API-only so far.
+- **The dashboard polls** every 3 s instead of using WebSockets; fine for one team, wasteful at scale.
 - **LLM model:** the brief's `llama-3.3-70b-versatile` was retired by Groq, so the default is `openai/gpt-oss-120b`. Change it with `LLM_MODEL` / `LLM_BASE_URL` / `LLM_API_KEY`.
 - **Windows notes:** RQ uses `SimpleWorker` + a timer timeout (there is no `fork`), and scripts use `127.0.0.1` rather than `localhost` to avoid a ~2 s IPv6 fallback.

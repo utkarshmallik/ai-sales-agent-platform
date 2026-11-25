@@ -3,6 +3,7 @@
 import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from sqlalchemy import func, select, text
@@ -150,6 +151,31 @@ def learning_status(db: Session = Depends(get_db)):
         last_retrain=history[-1] if history else None,
         retrain_attempts=len(history),
     )
+
+
+EVAL_RESULTS_DIR = Path(__file__).resolve().parents[1] / "evals" / "results"
+
+
+@app.get("/evals")
+def eval_results():
+    """Latest evaluation summaries (written by `python -m evals.run`) for the dashboard.
+    Only summaries and short per-scenario rows: the full JSON files can be large."""
+    def load(suite):
+        path = EVAL_RESULTS_DIR / f"{suite}.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+    retrieval, intent, agent_eval = load("retrieval"), load("intent"), load("agent")
+    return {
+        "retrieval": retrieval and retrieval["summary"],
+        "intent": intent and {k: intent["summary"][k] for k in ("n", "accuracy")},
+        "agent": agent_eval and {
+            "summary": agent_eval.get("summary"),
+            "partial": agent_eval.get("partial", False),
+            "stopped": agent_eval.get("stopped"),
+            "cases": [{key: case.get(key) for key in ("id", "intent", "outcome", "passed", "tokens", "error")}
+                      for case in agent_eval.get("cases", [])],
+        },
+    }
 
 
 @app.get("/stats", response_model=Stats)
