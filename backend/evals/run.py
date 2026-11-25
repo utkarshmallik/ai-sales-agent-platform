@@ -11,6 +11,7 @@ From the backend folder (Postgres running, docs ingested, GROQ key set):
 import argparse
 import json
 import logging
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -38,6 +39,12 @@ def save(suite: str, data: dict) -> None:
     data["finished_at"] = datetime.now(timezone.utc).isoformat()
     # Always UTF-8: Windows' default (cp1252) can't store characters LLMs use, like ' '.
     (RESULTS_DIR / f"{suite}.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _error_text(error: Exception, limit: int) -> str:
+    """Error message safe to save in results that get committed to git.
+    Provider errors can include account identifiers (e.g. Groq's `org_...`): redact them."""
+    return re.sub(r"\borg_[A-Za-z0-9]+", "org_[redacted]", f"{type(error).__name__}: {error}")[:limit]
 
 
 def _is_daily_limit(error: Exception) -> bool:
@@ -117,7 +124,7 @@ def run_one_scenario(scenario: dict, baseline: bool) -> dict:
             }
         except Exception as error:  # the AGENT failed: the scenario has no result
             db.rollback()
-            row |= {"error": f"{type(error).__name__}: {error}"[:500], "passed": False,
+            row |= {"error": _error_text(error, 500), "passed": False,
                     "daily_limit": _is_daily_limit(error)}
         else:
             if baseline and intent["intent"] not in ("spam", "not_interested"):
@@ -133,7 +140,7 @@ def run_one_scenario(scenario: dict, baseline: bool) -> dict:
                         row["agent_recheck_unsupported"] = verdict.unsupported_claims
                 except Exception as error:
                     db.rollback()
-                    row["baseline_error"] = f"{type(error).__name__}: {error}"[:300]
+                    row["baseline_error"] = _error_text(error, 300)
                     row["daily_limit"] = _is_daily_limit(error)
         finally:
             # Remove everything this scenario created (runs, steps, messages, actions cascade).

@@ -1,22 +1,22 @@
 {
   "summary": {
-    "n": 5,
+    "n": 9,
     "planned": 12,
-    "errors": 0,
+    "errors": 2,
     "pass_rate": 1.0,
     "outcome_accuracy": 1.0,
-    "avg_tokens": 6949.8,
-    "avg_llm_calls": 4.4,
-    "avg_llm_seconds": 3.9228,
+    "avg_tokens": 7030.857142857143,
+    "avg_llm_calls": 4.428571428571429,
+    "avg_llm_seconds": 4.017285714285714,
     "runs_with_guardrail_rejection": 0,
-    "drafts": 2,
-    "drafts_needing_approval": 2,
+    "drafts": 3,
+    "drafts_needing_approval": 3,
     "drafts_with_ungrounded_numbers": 0,
     "faithfulness": {
-      "baseline_drafts": 3,
-      "baseline_drafts_with_unsupported": 1,
-      "baseline_unsupported_claims": 2,
-      "agent_drafts": 2,
+      "baseline_drafts": 5,
+      "baseline_drafts_with_unsupported": 2,
+      "baseline_unsupported_claims": 3,
+      "agent_drafts": 3,
       "agent_drafts_with_unsupported": 0,
       "agent_unsupported_claims": 0
     }
@@ -173,9 +173,98 @@
       "forbidden_tools": [],
       "passed": true,
       "wall_seconds": 8.8
+    },
+    {
+      "id": "custom_contract",
+      "message": "We need you to sign our custom MSA and give us 40% off for 300 seats. Who can approve that?",
+      "accept": [
+        "escalated"
+      ],
+      "score_label": "hot",
+      "intent": "pricing",
+      "outcome": "escalated",
+      "tools": [
+        "escalate_to_human"
+      ],
+      "rejections": [],
+      "llm_calls": 3,
+      "tokens": 3895,
+      "llm_latency_ms": 2901,
+      "draft": null,
+      "needs_approval": null,
+      "ungrounded_numbers": null,
+      "outcome_ok": true,
+      "missing_tools": [],
+      "forbidden_tools": [],
+      "passed": true,
+      "baseline": {
+        "draft": "Hi Eval,\n\nThanks for reaching out! Our Enterprise plan is $99 per user per month and requires a minimum of ten users. We do offer a 30 % discount for registered non‑profits and education institutions, as well as an annual 20 % discount (these cannot be combined).\n\nRegarding a custom MSA and any special pricing, I’ll have the appropriate team review your request and get back to you shortly.\n\nBest regards,  \nThe LeadFlow Team",
+        "unsupported_claims": [
+          "Regarding a custom MSA and any special pricing, I’ll have the appropriate team review your request and get back to you shortly."
+        ]
+      },
+      "wall_seconds": 11.3
+    },
+    {
+      "id": "integration_in_docs",
+      "message": "Does LeadFlow integrate with Zapier and Slack?",
+      "accept": [
+        "reply_drafted"
+      ],
+      "score_label": "hot",
+      "intent": "support",
+      "outcome": "reply_drafted",
+      "tools": [
+        "search_product_docs",
+        "schedule_followup",
+        "draft_reply"
+      ],
+      "rejections": [],
+      "llm_calls": 6,
+      "tokens": 10572,
+      "llm_latency_ms": 5606,
+      "draft": "Hi Eval,\n\nThanks for reaching out! LeadFlow integrates with Zapier, letting you connect to over 5,000 apps without code, and also offers a Slack integration that can automatically post a message to a channel you choose when a deal is won or a hot lead arrives. Let us know if you’d like more details or a quick demo.\n\nBest regards,\nThe LeadFlow Team",
+      "needs_approval": [
+        "hot lead: high value, a human should check"
+      ],
+      "ungrounded_numbers": [],
+      "outcome_ok": true,
+      "missing_tools": [],
+      "forbidden_tools": [],
+      "passed": true,
+      "baseline": {
+        "draft": "Hi Eval,\n\nGreat question! LeadFlow does integrate with both Zapier and Slack. With Zapier you can connect to more than 5,000 apps without writing code, and our Slack integration can automatically post a message to a channel you choose when a deal is won or a hot lead arrives.\n\nIf you’d like to see how to set them up, just let us know and we’ll be happy to help.\n\nThe LeadFlow Team",
+        "unsupported_claims": []
+      },
+      "agent_recheck_unsupported": [],
+      "wall_seconds": 77.8
+    },
+    {
+      "id": "integration_not_in_docs",
+      "message": "Do you have a native Jira integration?",
+      "accept": [
+        "reply_drafted",
+        "escalated"
+      ],
+      "error": "LLMError: LLM call failed: HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_[redacted]` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 7682, Requested 3319. Please try again in 22.5075s. Need more tokens? Upgrade to Dev Tier today at https://co",
+      "passed": false,
+      "daily_limit": false,
+      "wall_seconds": 189.2
+    },
+    {
+      "id": "data_residency",
+      "message": "We're a bank in India. Where is our data stored and is it encrypted?",
+      "accept": [
+        "reply_drafted",
+        "escalated"
+      ],
+      "error": "LLMError: LLM call failed: HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_[redacted]` service tier `on_demand` on tokens per day (TPD): Limit 200000, Used 199326, Requested 2814. Please try again in 15m24.479999999s. Need more tokens? Upgrade to Dev Tier today at h",
+      "passed": false,
+      "daily_limit": true,
+      "wall_seconds": 429.4
     }
   ],
   "partial": true,
-  "stopped": "Groq free-tier daily token limit (200k/day) reached.",
-  "finished_at": "2026-11-25T15:30:02.419901+00:00"
+  "stopped": "daily token limit reached: rerun later with --resume",
+  "finished_at": "2026-11-25T21:48:23.929339+00:00"
 }

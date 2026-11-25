@@ -69,6 +69,14 @@ def test_intent_and_agent_labels_are_valid():
 
 # ---------------------------------------------------------------- report
 
+def test_saved_errors_never_contain_account_ids():
+    """Results are committed to git, so provider account ids in error messages are redacted."""
+    from evals.run import _error_text
+    text = _error_text(RuntimeError("Rate limit in organization `org_01abcXYZ` on tokens per day"), 500)
+    assert "org_01abcXYZ" not in text and "org_[redacted]" in text
+    assert text.startswith("RuntimeError: ")
+
+
 def test_evals_endpoint_serves_summaries(tmp_path, monkeypatch):
     """The dashboard's Learning & evals tab reads GET /evals (Phase 13)."""
     from fastapi.testclient import TestClient
