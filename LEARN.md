@@ -6,22 +6,18 @@ This file explains the project in simple English: first the big picture, then **
 
 ## 1. The big picture in 60 seconds (your interview pitch)
 
-> "Sales teams waste time on leads that will never buy. I built a platform where a lead arrives through a REST API, and in the background it gets a **conversion score** from a Random Forest model trained on 9,240 real leads (ROC-AUC 0.85), an **intent label** from an LLM returning validated JSON, and a **personalised reply** written with **RAG**: we retrieve the most relevant product-doc chunks from pgvector and the LLM may only use those facts. A code-level check then verifies every number in the reply exists in the retrieved docs, and regenerates if not; 100% of drafts passed. The API answers in ~60 ms because the 2-second AI work runs in a Redis queue, and a React dashboard polls for results."
+> "I built an autonomous AI sales agent. A lead arrives through a REST API. In the background a Random Forest gives it a **conversion score** (ROC-AUC 0.85 on 9,240 leads) and an LLM classifies its **intent**. Then a **tool-calling agent** decides what to do. It can search product docs with **RAG** (pgvector), offer and book demo slots from a real calendar, draft a reply, schedule follow-ups, escalate to a human, or disqualify. I wrote the agent loop myself (no LangChain): the LLM picks a tool, my code runs it and returns the result, and every step is saved as a trace. Guardrails run **in code**, not in the prompt: a do-not-contact policy, length and contact limits, number grounding and an LLM-as-judge fact check that **fails closed**. Risky emails go to a **human approval inbox**. A scheduler sends follow-ups in business hours and stops when the lead replies. An **evaluation harness** measures it: retrieval hit@1 91%, and against my earlier one-shot pipeline the agent escalated a broken-product email that the pipeline had filled with invented promises. Finally a **learning loop** puts reviewer feedback into the next prompt and retrains the model on real outcomes, promoting a challenger only if it doesn't get worse."
 
 ### What happens when a lead arrives (the flow)
 
-1. The browser (or any client) sends `POST /leads` with JSON.
-2. **FastAPI** checks it with **Pydantic** (valid email, known source, no negative numbers…). Bad input gets `422`.
-3. The lead is saved in **PostgreSQL** with `status = "new"`.
-4. A job `process_lead(lead_id)` is pushed onto a **Redis** list by **RQ**. The API replies `202 Accepted` right away.
-5. A separate **worker** process takes the job and:
-   - scores the lead with the saved **scikit-learn** pipeline → e.g. 85.1, "hot";
-   - asks the **LLM** for the intent as JSON → `{"intent": "pricing", "confidence": 0.99, ...}`;
-   - turns the lead's message into an **embedding** and asks **pgvector** for the 3 closest doc chunks;
-   - sends those chunks + the lead to the LLM with strict rules → a draft email;
-   - checks every number in the draft against the chunks; regenerates once if any is missing;
-   - saves everything in `lead_results` and sets `status = "done"`.
-6. The **React** dashboard calls `GET /leads` every 3 seconds and shows the update.
+1. A client sends `POST /leads`. **Pydantic** validates it (bad input → `422`), the lead is saved in **Postgres**, a job goes onto **Redis** via **RQ**, and the API replies `202 Accepted` in ~60 ms.
+2. The **worker** picks up the job: **ML score** (e.g. 85.1, hot) and **intent** (LLM JSON, validated).
+3. The **agent loop** starts (`agent.py`). The first observation is a *lead brief*: profile, score, intent and message. If this is a reply or follow-up, the brief also has the email thread and the reviewer *lessons*.
+4. The LLM answers with **tool calls**, for example `search_product_docs("Pro plan price")`. Our code validates the arguments with Pydantic, runs the tool, saves an `AgentStep`, and sends the result back. This repeats for at most 8 LLM calls.
+5. The agent must end with exactly **one outcome tool**: `draft_reply`, `escalate_to_human` or `disqualify_lead`. `draft_reply` runs the guardrails and **rejects** bad drafts with a reason, so the model fixes them. If no outcome is reached, a safety net escalates.
+6. `tasks.py` updates the **sales stage** and delivers the draft: either sent now through the simulated mailer, or held in the **approval inbox** if it's risky.
+7. Later events wake the agent again. A **reply** (`POST /leads/{id}/messages`) queues a new run. A **due follow-up** is claimed by the scheduler, checked against plain skip rules (did they reply? unsubscribed? 3 sent already?), and then queued.
+8. Humans approve, edit or reject drafts, and record won/lost outcomes. That feedback flows into `learning.py` and `ml/retrain.py`.
 
 ---
 
@@ -56,7 +52,12 @@ This file explains the project in simple English: first the big picture, then **
   - *What is connection pooling?* Keeping database connections open and reusing them, because opening a new one each time is slow.
 
 ### `backend/app/models.py`
-- **What:** The three tables as Python classes: `Lead`, `LeadResult`, `DocChunk`.
+- **What:** The tables as Python classes. From Phase 1–7: `Lead`, `LeadResult` and `DocChunk`. From the agent phases:
+  - `AgentRun` and `AgentStep`: the decision trace. A step's arguments and result are **JSONB**.
+  - `Meeting`: `starts_at` is **unique**, so the database itself prevents double booking.
+  - `ScheduledAction`: follow-ups, with status `pending → queued → done / skipped / cancelled`.
+  - `Message`: the email thread, with direction, status and review fields. `original_body` keeps the agent's text when a human edits it.
+  - `Lead.stage` holds the sales funnel and `Lead.converted` the real won/lost outcome.
   - `leads.status` has a **CHECK constraint**: only `new/processing/done/failed` allowed.
   - `lead_results.lead_id` is a **foreign key** to `leads.id`, `unique` (one result per lead), `ON DELETE CASCADE`.
   - `retrieved_chunk_ids` is a Postgres **array**; `doc_chunks.embedding` is `vector(384)`.
@@ -75,7 +76,11 @@ This file explains the project in simple English: first the big picture, then **
   - *What does `from_attributes=True` do?* Lets Pydantic read attributes from SQLAlchemy objects, not just dict keys.
 
 ### `backend/app/main.py`
-- **What:** The FastAPI app. On startup (`lifespan`) it enables the `vector` extension and creates tables. Routes: `POST /leads` (202), `GET /leads`, `GET /leads/{id}`, `POST /leads/{id}/retry`, `GET /stats`, `POST /admin/ingest`, `GET /search`, `GET /chunks`, `GET /health`.
+- **What:** The FastAPI app. On startup (`lifespan`) it enables the `vector` extension, creates missing tables, runs the column migrations and backfills old leads' threads.
+  - Lead routes: `POST /leads` (202), `GET /leads`, `GET /leads/{id}`, retry, `POST /leads/{id}/messages` (a reply, 202), `GET /leads/{id}/agent-runs`, `POST /leads/{id}/outcome`.
+  - Review and scheduling: `GET /approvals`, `POST /messages/{id}/approve` and `/reject`, `GET /meetings`, `GET /scheduled-actions`.
+  - Status and RAG: `GET /learning`, `GET /stats`, and the RAG/admin routes.
+  - A reply returns `409` while the agent is still working on that lead: one run per lead at a time.
 - **Why:** The single entry point for every client.
 - **Interview questions:**
   - *Why commit the lead BEFORE enqueuing?* Otherwise the worker might pick up the job before the row exists in the database.
@@ -96,10 +101,10 @@ This file explains the project in simple English: first the big picture, then **
 - **Interview question:** *Why save the whole pipeline, not just the model?* So preprocessing at prediction time is exactly identical to training (no "training/serving skew").
 
 ### `backend/app/scoring.py`
-- **What:** Loads the model once (`@lru_cache`), maps our field names to the dataset's column names, returns `(probability × 100, label)` with hot ≥ 70, warm 40–69, cold < 40.
+- **What:** Loads the model, maps our field names to the dataset's column names, and returns `(probability × 100, label)`: hot ≥ 70, warm 40–69, cold < 40. The cache (`@lru_cache`) is keyed on the model file's **modification time**, so the model loads once, and loads again only when `ml/retrain.py` replaces the file.
 - **Why:** Keeps ML details out of the API and the worker; both just call `score_lead(lead)`.
 - **Interview questions:**
-  - *Why `lru_cache` on `load_model`?* Loading from disk takes time; caching means it happens once per process.
+  - *Why `lru_cache`, and why keyed on mtime?* Loading 7 MB from disk per request is slow, so we cache it. Keying on the file time means a promoted model is picked up by the running API and worker without a restart.
   - *Why output a probability, not just yes/no?* Sales needs a **ranking**; a probability lets us sort and set business thresholds (hot/warm/cold).
 
 ### `backend/docs/*.md` (6 files)
@@ -116,7 +121,11 @@ This file explains the project in simple English: first the big picture, then **
   - *What does `<=>` compute?* Cosine distance in pgvector (0 = same meaning).
 
 ### `backend/app/llm.py`
-- **What:** One function, `chat(system, user, json_mode=False) -> (text, latency_ms)`. Uses the OpenAI-compatible HTTP API; provider/model/key come from `.env`. Retries once on network/5xx errors, waits out 429 rate limits (up to 3 times, using `Retry-After`), stops immediately on other 4xx.
+- **What:** `complete(messages, tools=None, json_mode=False) -> LLMReply(message, latency_ms, tokens)`, plus the older `chat()` wrapper. It uses the OpenAI-compatible HTTP API, and passing `tools` turns on **tool calling**. Provider, model and key come from `.env`.
+  - Network errors and 5xx: retries once.
+  - 429 rate limits: waits them out (up to 6 times, using `Retry-After` capped at 30 s).
+  - Any other 4xx: stops immediately.
+  - It also returns the token count, so every run's cost is recorded.
 - **Why:** Every LLM call in one place. When Groq retired the brief's model, the fix was one line.
 - **Interview questions:**
   - *How would you switch to OpenAI or Gemini?* Change `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` in `.env`; no code changes.
@@ -124,15 +133,15 @@ This file explains the project in simple English: first the big picture, then **
   - *What is temperature?* Randomness of the output. Low (0.2) = more predictable, factual text.
 
 ### `backend/app/outreach.py`
-- **What:** `classify_intent()` (JSON mode + Pydantic validation, retry once, else `unknown`), `draft_outreach()` (skip spam/not_interested → retrieve 3 chunks → prompt with CONTEXT → draft → `find_ungrounded_numbers()` → regenerate once with a stricter prompt and log), and a demo you can run with `python -m app.outreach`.
-- **Why:** All "AI behaviour" lives here, separate from the HTTP wrapper and from the job orchestration.
+- **What:** `classify_intent()` uses JSON mode and Pydantic validation, retries once, and falls back to `unknown`. There are six labels: pricing, demo_request, support, later, not_interested and spam. The file also has `extract_numbers()` / `find_ungrounded_numbers()`, which the agent's number check uses (commas removed, leading zeros stripped so "01" equals "1"). `draft_outreach()` is the Phase 4 one-shot pipeline: retrieve 3 chunks → draft → number check → regenerate once. It now serves as the **baseline** the evaluation compares the agent against.
+- **Why:** Intent and grounding helpers live in one place. Keeping the old pipeline lets us *prove* the agent is better instead of just claiming it.
 - **Interview questions:**
   - *How do you reduce hallucinations?* Retrieval (give facts), instructions (use ONLY CONTEXT, low temperature), and **verification in code** (numbers must appear in chunks).
   - *Limits of your check?* Digits only: "ten users" or an invented feature passes; numbers the lead wrote themselves cause false alarms. Next step: an LLM-as-judge or claim-by-claim checking.
   - *Why skip drafting for spam and not_interested?* Cost, and replying to "stop emailing me" damages trust (and may break anti-spam rules).
 
 ### `backend/app/tasks.py`
-- **What:** Creates the Redis connection and the `leads` queue; `enqueue_lead(lead_id)`; `process_lead(lead_id)`: processing → score → intent → draft → save → done, or rollback → failed + error message → re-raise.
+- **What:** The Redis connection and the `leads` queue, plus three job types: `process_lead`, `process_reply` and `process_followup`. All three go through one function: score → intent → `run_agent` → `next_stage()` → `deliver_draft()`, which sends the draft or holds it for approval and supersedes any older pending draft. On error it rolls back, marks the lead failed and re-raises. `followup_skip_reason()` holds the plain rules checked **before** spending tokens on a follow-up: closed stage, deal closed, unsubscribed, the lead replied, 3 follow-ups already sent, or an email still awaiting approval.
 - **Why:** The background job, the slow part that must not block the API.
 - **Interview questions:**
   - *Why pass `lead_id`, not the lead object?* Tiny payload; the worker reads fresh data; Postgres stays the single source of truth.
@@ -144,15 +153,78 @@ This file explains the project in simple English: first the big picture, then **
 - **Why:** Jobs need a process to run them; it's separate from the API so each can scale independently.
 - **Interview questions:**
   - *How do you process faster?* Start more workers (more terminals, containers or machines). The API doesn't change.
-  - *What does the job timeout do?* Kills a job stuck longer than 120 s so one hung LLM call can't block the worker forever.
+  - *What does the job timeout do?* Kills a job stuck longer than 300 s (an agent run makes several LLM calls and may wait out rate limits), so one hung call can't block the worker forever.
 
 ### `backend/seed.py`
 - **What:** Posts 30 hand-written leads (pricing, demo, support, vague, not interested, spam) and prints each POST's time.
 - **Why:** Realistic demo data and real timing numbers.
 - **Interview question:** *Why `127.0.0.1` not `localhost`?* On Windows, `localhost` tries IPv6 first; uvicorn listens on IPv4 only, so every request paid a ~2 s fallback. Measuring each step separately found it.
 
+### `backend/app/migrations.py`
+- **What:** A list of `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` statements, run at every startup, and `backfill_conversations()`, which gives pre-Phase-9 leads a message thread.
+- **Why:** `create_all` creates missing *tables* but never adds a column to an existing table.
+- **Interview question:** *Why not Alembic?* With a handful of additive changes, idempotent SQL is simpler to read. A real team would use Alembic: versioned scripts, downgrades, and a record of which migration ran.
+
+### `backend/app/agent.py`: the agent loop
+- **What:** `SYSTEM_PROMPT` holds 14 numbered rules (finish with one outcome tool, search docs before any fact, never calculate prices, escalate bugs, follow-up and "later" behaviour…). `build_lead_brief()` builds the first observation for three cases: a new lead, a reply (thread + new message) or a follow-up ("follow-up 2 of max 3"). `run_agent()` is the loop: call the LLM with the tools → run each tool call → save an `AgentStep` → return the result as a `tool` message → repeat. It stops when the model answers without a tool call *after* an outcome. It allows 8 LLM calls and nudges once if the model stops early; after that the safety net escalates.
+- **Memory:** only *sent* and *received* emails go into the thread. Our earlier emails are **not trusted as sources** (a past mistake would be repeated). Booked meetings are added as trusted facts from the database.
+- **Interview questions:**
+  - *What makes this an agent and not a pipeline?* The **LLM chooses the next step** based on what it observed. A pipeline runs fixed steps in a fixed order. Ours can search twice, book and then confirm, or decide not to write at all.
+  - *How do you stop it looping forever or burning money?* A hard cap of 8 LLM calls, one nudge, a safety-net escalation, and recorded tokens per run.
+  - *Why no LangChain?* The loop is ~100 lines. Writing it myself means I can explain and debug every step, and the trace is my own data model.
+
+### `backend/app/tools.py`: what the agent can do
+- **What:** Seven tools, each with a Pydantic argument model. Its JSON Schema is what the LLM sees, so the same class both *describes* and *validates* the call.
+  - **Information and calendar:** `search_product_docs` (RAG), `propose_meeting_slots` (free 30-min slots, one per working day) and `book_meeting` (savepoint + unique index, so a race gives "slot just taken").
+  - **Outcomes:** `draft_reply`, `escalate_to_human` and `disqualify_lead`.
+  - **Planning:** `schedule_followup` (moves the time into business hours, Mon–Fri 10:00 IST).
+- **Checks in `draft_reply`, cheapest first:** policy (do-not-contact) → word limit (150, or 100 for follow-ups) → contact limit (3 per 24 h) → every number must appear in retrieved docs or tool results → LLM-as-judge fact check. A failed check raises `ToolError`; the message goes back to the model so it can fix the draft, and after 3 rejections it must escalate.
+- **Interview questions:**
+  - *Why validate tool arguments?* LLM output is untrusted input, just like a user's form. A bad call gets a clear error back instead of crashing the job.
+  - *Why are guardrails in code, not only in the prompt?* A prompt is a request; code is a guarantee. The model can ignore "don't email unsubscribed people", but it cannot get past `raise ToolError`.
+  - *Why cheapest check first?* The judge costs an LLM call. Free checks reject most bad drafts before we pay for it.
+
+### `backend/app/guardrails.py`
+- **What:** `judge()` / `fact_check()`: a second LLM call that lists claims in the draft not supported by the exact sources the agent used. The result is validated with a **required** `unsupported_claims` field, so a missing key or invalid JSON **fails closed** (counts as not OK). `needs_approval()` is the plain-code risk policy (hot lead, quotes a price, or a draft corrected during the run), controlled by `AGENT_AUTONOMY` = `review_all` / `risk_based` / `full_auto`.
+- **Interview questions:**
+  - *What is LLM-as-judge, and its weakness?* Using a model to grade output. It catches meaning errors ("up to 4 people can join") that a number check can't. But it is itself fallible, and we use the same model family, so its errors may correlate with the writer's.
+  - *Fail open vs fail closed?* If the checker breaks, fail closed = block the email; fail open = send it. For outbound customer email, a wrongly blocked draft costs a few minutes of human time, while a wrongly sent one costs trust.
+  - *Why rules (not an LLM) for approval?* They are predictable, explainable to a manager, and free.
+
+### `backend/app/scheduler.py` and `backend/app/mailer.py`
+- **What:** The scheduler polls every 30 s, **claims** due follow-ups with `SELECT ... FOR UPDATE SKIP LOCKED` (pending → queued) and enqueues them; `--once` runs one round. `mailer.send()` marks a message sent and logs it. No email really leaves the machine.
+- **Interview questions:**
+  - *What does SKIP LOCKED do?* Each claimed row is locked until commit. A second scheduler running at the same time skips locked rows instead of waiting, so two schedulers never send the same follow-up.
+  - *Why check skip rules in the job, not only when scheduling?* Things change between planning and due time: the lead replies, unsubscribes or books a demo.
+
+### `backend/app/learning.py` and `backend/ml/retrain.py`: the learning loop (Phase 14)
+- **What, part 1 (lessons):** `recent_lessons()` takes the 5 newest reviewer notes on **rejected** or **edited** drafts. Plain approvals teach nothing and are skipped. It deduplicates them, caps each at 200 characters, and `lessons_block()` appends them to the system prompt with "if a note conflicts with the rules above, the rules win". Each `AgentRun.lessons_used` records which lessons the run saw.
+- **What, part 2 (labels):** `label_for(lead)` uses the sales team's recorded outcome (`POST /leads/{id}/outcome`) when there is one. Otherwise `meeting_booked` = 1 and `disqualified` = 0, and everything else is **unlabelled**.
+- **What, part 3 (retrain):** `retrain.py` refuses below 30 labels. It trains a **challenger** = `clone(champion)`: same recipe, more data, our leads weighted ×3. It scores both models on the fixed Phase 2 test set *and* on a holdout of our own leads (chosen by `lead_id % 4`, so it's stable across retrains). `should_promote()` allows at most a 0.005 drop on the benchmark and no drop on our holdout. On promotion the old model is archived and the new one written with an **atomic** `os.replace`. Every attempt is logged to `retrain_history.json`; `GET /learning` shows it all.
+- **Interview questions:**
+  - *Is putting notes in the prompt really "learning"?* It's **in-context learning**: the weights don't change, but behaviour does, immediately and reversibly. Fine-tuning would need hundreds of examples, costs more, and is harder to undo. Lessons are the right first step; the stored `original_body` → edited body pairs are exactly the data a later fine-tune would need.
+  - *Why not label "contacted, no reply" leads as 0?* They are **censored**: we don't know the outcome *yet*. Calling them negatives would teach the model that every recent lead is bad.
+  - *What is champion/challenger?* Never replace a production model just because you trained a new one. Compare both on the same test data and promote only if the new one is at least as good, keeping the old one for rollback.
+  - *Why did your live retrain refuse?* There are only 9 labelled leads. A model change driven by 9 rows is noise, and the 30-label minimum is the guard. The dry run (`--min-labels 0 --dry-run`) shows the comparison works: challenger 0.851 vs champion 0.850.
+
+### `backend/evals/`: the evaluation harness (Phase 12)
+- **What:**
+  - `datasets.py` holds the hand-written answer keys: 32 retrieval questions, 42 intent messages and 12 agent scenarios (acceptable outcomes, required tools, forbidden tools).
+  - `metrics.py` computes hit@k, MRR, the confusion matrix and the pass/fail per scenario.
+  - `run.py` runs the suites. Agent scenarios use temporary `eval-` leads that are always deleted. Each scenario is compared with the Phase 4 pipeline under the same judge. Results are saved after every scenario, and the run stops cleanly at Groq's daily limit (`--resume` continues).
+  - `report.py` writes `report.md`.
+- **Interview questions:**
+  - *Why evaluate at all, if the demos look good?* Demos are hand-picked. A fixed labelled set catches regressions when you change a prompt, a chunk size or a model.
+  - *What are hit@k and MRR?* hit@k is the share of questions whose right chunk is in the top k. MRR is the average of 1/rank of the first right chunk (1st place → 1, 2nd → 0.5), so it rewards ranking the answer *high*.
+  - *Is 42/42 on intent believable?* Not fully: I wrote the messages myself, so they are clearer than real email. Real accuracy needs real, messy, labelled replies.
+
 ### `backend/tests/` and `backend/pytest.ini`
-- **What:** 28 tests. `test_api.py` (202 + job queued, 422 on bad input, 404), `test_scoring.py` (0–100, label matches thresholds, engaged > cold), `test_rag.py` (k chunks nearest-first, pricing question finds `$49`, chunk size/overlap), `test_outreach.py` (intent validator accepts good / rejects 6 kinds of bad output, grounding check).
+- **What:** 103 tests, none of which call the real LLM.
+  - Phase 1–7: `test_api`, `test_scoring`, `test_rag`, `test_outreach`.
+  - `test_agent`: a *scripted* fake LLM replays tool calls. It checks a wrong price gets rejected and fixed, a not-interested lead can't be emailed, and the safety net escalates.
+  - `test_conversation` (replies, booking, stages), `test_followups` (skip rules, SKIP LOCKED claim, business hours), `test_guardrails` (judge fails closed, contact limit, approval inbox).
+  - `test_evals` (metric maths, and that every answer key exists in the docs) and `test_learning` (lessons, labels, promotion rule, a full retrain on a *copy* of the model).
+  - `conftest.py` creates the tables once and replaces the fact-check judge with "all supported" by default.
 - **Why:** Proof that the pieces work, and a safety net when you change code.
 - **Interview questions:**
   - *What is mocking and why did you use it?* Replacing a real dependency with a fake. `monkeypatch` swaps `enqueue_lead`, so the API test needs no Redis and no LLM: fast, free and deterministic.
@@ -246,6 +318,33 @@ A YAML file describing several containers (services), their ports, environment v
 - **Effects (`useEffect`):** code that runs after render, for "side effects" like fetching data or timers. The dependency list (`[filters]`) says when to re-run; the returned function cleans up (we clear the interval).
 - **Polling:** asking the server every 3 s "anything new?". Simple and robust (it recovered by itself when the API restarted). The alternative is **push** (WebSockets / Server-Sent Events): instant and more efficient for many users, but more complex.
 
+### AI agents and tool calling
+An **agent** is an LLM in a loop: **observe** (what's known so far) → **decide** (pick a tool and its arguments) → **act** (our code runs it) → observe the result → repeat until done. **Tool calling** is the API feature behind it. We send a list of tools with JSON Schemas; instead of text, the model can return `{"name": "book_meeting", "arguments": "{...}"}`. The model never runs anything itself: our code decides whether and how to execute, which is where guardrails live. The trace (each step's arguments and result) is what makes an agent debuggable and auditable.
+
+### Hallucination defences, in layers
+1. **Retrieval:** give the model the facts (RAG).
+2. **Instructions:** "use only what search returns; never calculate prices".
+3. **Cheap code checks:** every number must appear in the sources.
+4. **LLM-as-judge:** meaning-level check against the same sources, failing closed.
+5. **Human review:** for risky emails.
+6. **Escalation:** the best answer to "the docs don't cover this" is often *not writing*.
+
+No single layer is enough; each catches what the previous one misses.
+
+### Human-in-the-loop and autonomy levels
+Not every action deserves the same trust. `review_all` suits a new deployment, `risk_based` lets routine low-risk emails go automatically, and `full_auto` is for when the evaluation numbers justify it. Human decisions are stored (approved / edited / rejected + note), which gives both an audit trail and training signal.
+
+### Evaluation of LLM systems
+Test each layer separately with labelled data: **retrieval** (hit@k, MRR), **classification** (accuracy, per-label precision/recall, confusion matrix), **agent behaviour** (did it choose an acceptable outcome *and* call the required tools), and **faithfulness** (unsupported claims per email). Compare against a **baseline** (our Phase 4 pipeline) so "better" means something. Be honest about circularity: the agent's drafts already passed the same judge.
+
+### Learning loops and MLOps basics
+- **Feedback types:** explicit (reviewer notes, won/lost) is more reliable than implicit (stage changes). We prefer the sales team's label when it exists.
+- **Censoring:** an unfinished outcome is unknown, not negative.
+- **Champion/challenger + rollback:** promote only on evidence, keep the previous model, log every attempt.
+- **Atomic deploy:** write to a temp file, then `os.replace`, so readers never see half a file.
+- **Hot reload:** the scoring cache is keyed on file time, so a new model is used without a restart.
+- **Drift:** our real leads may differ from the 2015-era Kaggle data. That's why our own holdout is scored separately from the benchmark.
+
 ---
 
 ## 4. Numbers for your resume
@@ -255,9 +354,12 @@ A YAML file describing several containers (services), their ports, environment v
 | Dataset size for the model | **9,240 leads** (X Education, Kaggle) |
 | Best model | **Random Forest, ROC-AUC 0.850** (vs Logistic Regression 0.846) |
 | `POST /leads` response time | **~60 ms** (202 Accepted) |
-| LLM processing per lead | **~1.9 s** total job, LLM ≈ 1.7 s |
-| Drafts passing the number-grounding check | **100%** (20/20; 95% on first pass, 1 fixed by regeneration) |
-| Tests | **28 pytest tests** (API, ML scoring, RAG retrieval, LLM-output validation) |
+| Agent tools | **7** (docs search, slots, booking, draft, follow-up, escalate, disqualify) |
+| Agent cost per lead | **~6,950 tokens, 4.4 LLM calls, 3.9 s** LLM time (eval average) |
+| Retrieval quality | **hit@1 91%, hit@5 100%, MRR 0.94** on 32 labelled questions |
+| Agent scenarios | **5/5 passed** (partial run of 12; Groq daily limit) |
+| Faithfulness | Phase 4 pipeline: 1 of 3 emails had invented claims; agent: 0 of 2, escalated the risky case |
+| Tests | **103 pytest tests**, no real LLM calls |
 
 ## 5. Real problems you solved (great "tell me about a challenge" stories)
 
@@ -266,3 +368,9 @@ A YAML file describing several containers (services), their ports, environment v
 3. **Rate limits:** Groq's free tier (8,000 tokens/min) failed 2 of 30 jobs. Fix: honour `Retry-After` for 429s and add a retry endpoint. The queue design made waiting harmless.
 4. **Grounding check in the wild:** it caught a draft repeating the lead's "30,000 contacts" (not in docs) and regenerated with the correct "50,000 rows" limit. It also showed a limit: under pressure the model wrote "ten users" in words to avoid digits.
 5. **Windows + RQ:** the default worker needs `fork`/`SIGALRM`; used `SimpleWorker` with a timer-based timeout.
+6. **The agent calculated a price:** a live run wrote "$39.20" (a discount it computed itself). The number check rejected it, and the prompt gained "never calculate new numbers". The lesson: grounding catches *new* numbers, not just wrong ones.
+7. **Invented troubleshooting steps:** for "sync stopped working", the agent wrote plausible-looking settings menus that the docs don't contain. Fix: escalate bugs to a human, and add the LLM judge, which catches non-numeric inventions such as "up to 4 people can join a demo".
+8. **A judge that failed open:** the first judge treated a reply *missing* the `unsupported_claims` key as "nothing unsupported". Making the field required turned that into a rejection. Always ask "what happens when the checker itself breaks?"
+9. **A missing intent caused bad escalations:** "will discuss internally, get back to you" was classified as not_interested. Adding a `later` intent (short acknowledgement + follow-up) fixed it. Small taxonomy choices change agent behaviour.
+10. **Hitting the daily token limit mid-evaluation:** the harness now saves after each scenario, stops cleanly on the daily-limit error, isolates baseline failures, and resumes. Cost and quotas are part of the design, not an afterthought.
+11. **Too little data to retrain:** the honest answer was to build the loop with a minimum-label guard and a dry-run mode, not to fake a "model improved" result.

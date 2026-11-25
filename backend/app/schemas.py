@@ -75,6 +75,7 @@ class LeadOut(BaseModel):
     last_activity: str | None
     status: str
     stage: str
+    converted: bool | None = None  # real outcome from the sales team (None = not known yet)
     error: str | None
     created_at: datetime
     result: LeadResultOut | None  # None until the background job has finished
@@ -137,6 +138,7 @@ class MessageOut(BaseModel):
     reviewed_at: datetime | None = None
     review_note: str | None = None
     edited: bool = False
+    original_body: str | None = None  # the agent's text, if a human edited it
 
 
 class ApprovalItem(MessageOut):
@@ -156,6 +158,22 @@ class ApproveIn(BaseModel):
 
 class RejectIn(BaseModel):
     note: str = Field(min_length=3, max_length=1000, description="Why it must not be sent")
+
+
+class OutcomeIn(BaseModel):
+    """The sales team records how a lead really ended (the best training label we can get)."""
+    converted: bool
+    note: str | None = Field(default=None, max_length=500)
+
+
+class LearningStatus(BaseModel):
+    """GET /learning: what the platform has learned and from what."""
+    lessons_in_use: list[str]        # reviewer notes the agent currently sees
+    labels: dict[str, int]           # positive / negative / unlabelled / from_sales_team
+    min_labels_to_retrain: int
+    model_file_updated: datetime     # when model.joblib last changed
+    last_retrain: dict | None        # newest entry of ml/retrain_history.json
+    retrain_attempts: int
 
 
 class MeetingOut(BaseModel):
@@ -195,6 +213,7 @@ class AgentRunOut(BaseModel):
     total_tokens: int
     llm_latency_ms: int
     error: str | None
+    lessons_used: list[str] | None = None  # reviewer feedback that was in the prompt
     created_at: datetime
     finished_at: datetime | None
     steps: list[AgentStepOut]

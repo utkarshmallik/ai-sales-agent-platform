@@ -21,12 +21,18 @@ FIELD_TO_FEATURE = {
 }
 
 
-@lru_cache(maxsize=1)
 def load_model():
-    """Load model.joblib once; lru_cache returns the same object on every later call.
-    Loading from disk on every request would be slow."""
+    """Return the trained model, loaded from disk only when needed.
+    The cache key is the file's modification time: while the file is unchanged, every call gets
+    the same object (loading 7 MB per request would be slow). When ml/retrain.py promotes a new
+    model, the time changes, so the running API and worker pick it up without a restart."""
     if not MODEL_PATH.exists():
         raise FileNotFoundError(f"{MODEL_PATH} not found. Run: python ml/train_model.py")
+    return _load(MODEL_PATH.stat().st_mtime_ns)
+
+
+@lru_cache(maxsize=1)  # maxsize=1: keep only the newest model in memory
+def _load(modified_ns: int):
     return joblib.load(MODEL_PATH)
 
 

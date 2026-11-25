@@ -1,50 +1,46 @@
-# LeadFlow: AI-Powered Sales Development Platform
+# LeadFlow: AI Sales Agent Platform
 
-Sales teams get hundreds of leads and waste time on the wrong ones. This platform takes in a lead through a REST API and, in the background:
+An autonomous AI sales development rep (SDR). A lead arrives through a REST API, and a **tool-calling LLM agent** handles the conversation from start to finish. It runs in the background with guardrails in code and a human in the loop. The agent can:
 
-1. **Scores** it with a machine learning model: how likely is it to convert? (0–100, hot / warm / cold)
-2. **Classifies intent** with an LLM: pricing, demo request, support, not interested, spam
-3. **Drafts a personalised reply** with **RAG**: it retrieves real facts from product documents, and a check rejects any number that isn't in those documents
-4. Shows everything on a **React dashboard** that updates every 3 seconds
+- **score** the lead with a machine learning model (Random Forest, ROC-AUC 0.85 on 9,240 leads)
+- **answer** from product docs with **RAG** (pgvector), with every claim fact-checked before it can be sent
+- **book demos** from a real calendar, **reply** to the lead's emails and **follow up** when they go quiet
+- **escalate** to a human (bugs, custom contracts, angry leads) or **disqualify** (spam, unsubscribe)
+- **learn**: reviewer feedback goes into the next prompt, and real outcomes retrain the model (champion/challenger)
 
-**Stack:** Python 3.11 · FastAPI + Pydantic · PostgreSQL 16 + pgvector · SQLAlchemy 2.0 · Redis + RQ · scikit-learn · sentence-transformers · Groq LLM API · React (Vite) · Docker Compose · pytest
+Every decision is traced step by step, and an **evaluation harness** measures retrieval, intent, agent decisions and faithfulness.
+
+**Stack:** Python 3.11 · FastAPI + Pydantic · PostgreSQL 16 + pgvector · SQLAlchemy 2.0 · Redis + RQ · scikit-learn · sentence-transformers · Groq LLM API (OpenAI-compatible, tool calling) · React (Vite) · Docker Compose · pytest. No LangChain: the agent loop is about 100 lines of plain Python, so every step can be explained.
 
 ---
 
 ## Architecture
 
 ```
-                         ┌──────────────────────────────┐
-   Browser               │  React dashboard (Vite :5173)│
-   (polls every 3 s) ───►│  /api/* proxied to FastAPI   │
-                         └──────────────┬───────────────┘
-                                        │ HTTP (JSON)
-                                        ▼
-┌───────────────────────────────────────────────────────────────────┐
-│ FastAPI (:8000)                                                   │
-│  POST /leads ──► validate (Pydantic) ──► INSERT lead (status=new) │
-│              ──► enqueue job ──► reply 202 Accepted   (~60 ms)    │
-│  GET /leads, /leads/{id}, /stats, /search, /chunks                │
-└───────┬──────────────────────────────────────────┬────────────────┘
-        │ push job: process_lead(id)               │ read / write
-        ▼                                          ▼
-┌───────────────┐   pop job    ┌─────────────────────────────────────┐
-│ Redis (:6379) │─────────────►│ RQ worker (python -m app.worker)    │
-│ queue "leads" │              │  1. ML score    (scikit-learn, ms)  │
-└───────────────┘              │  2. intent      (LLM, JSON)         │
-                               │  3. retrieve    (pgvector top-3)    │
-                               │  4. draft       (LLM + CONTEXT)     │
-                               │  5. number check, regenerate once   │
-                               │  6. save result, status=done (~2 s) │
-                               └────────┬───────────────────┬────────┘
-                                        │                   │ HTTPS
-                                        ▼                   ▼
-                         ┌───────────────────────────┐  ┌──────────────┐
-                         │ PostgreSQL 16 + pgvector  │  │ Groq LLM API │
-                         │ leads · lead_results ·    │  │ (any OpenAI- │
-                         │ doc_chunks (vector(384))  │  │  compatible) │
-                         └───────────────────────────┘  └──────────────┘
+ React dashboard (:5173) ──/api──►  FastAPI (:8000)
+                                    POST /leads, POST /leads/{id}/messages  ──► save ──► enqueue ──► 202 (~60 ms)
+                                    approvals, meetings, outcome, learning, stats, search
+                                         │                              ▲
+                                         ▼                              │ read / write
+   Redis queue "leads" ──► RQ worker ─────────────────────────────────────────────────────────┐
+                           1. ML score (scikit-learn)      2. intent (LLM, validated JSON)     │
+                           3. AGENT LOOP  (max 8 LLM calls)                                    │
+                              observe ─► LLM picks a tool ─► code runs it ─► result back ─┐    │
+                                 ▲                                                        │    │
+                                 └────────────────────────────────────────────────────────┘    │
+                              tools: search_product_docs · propose_meeting_slots · book_meeting│
+                                     draft_reply · schedule_followup · escalate · disqualify   │
+                           4. guardrails inside draft_reply: policy → length → contact limit   │
+                              → numbers grounded → LLM-as-judge fact check (fails closed)      │
+                           5. risk policy: send now (simulated mailer) or approval inbox       │
+                                                                                               ▼
+   Scheduler (every 30 s) ── FOR UPDATE SKIP LOCKED ──► due follow-ups ──► queue    PostgreSQL + pgvector
+                                                                                    leads · messages · agent_runs
+   ml/retrain.py ── labelled outcomes ──► challenger vs champion ──► promote?        agent_steps · meetings
+   learning.py   ── reviewer notes ──► "lessons" in the agent's system prompt        scheduled_actions · doc_chunks
 ```
+
+A lead's life: `new → contacted → engaged → meeting_booked`, or `escalated` / `disqualified`. The job status (`new / processing / done / failed`) is kept separate from the sales stage.
 
 ## Run it
 
@@ -57,85 +53,101 @@ py -3.11 -m venv backend\.venv; backend\.venv\Scripts\python -m pip install -r b
 npm install --prefix frontend
 ```
 
-**Run in 5 commands**, each in its own terminal (run the backend ones from `backend\`):
+**Run**: one terminal each (backend commands from `backend\`):
 
 ```powershell
-docker compose up -d --wait                          # 1. Postgres + Redis (project root)
-.venv\Scripts\python -m uvicorn app.main:app         # 2. API      -> http://127.0.0.1:8000/docs
-.venv\Scripts\python -m app.worker                   # 3. worker   -> processes queued leads
-npm --prefix ..\frontend run dev                     # 4. dashboard -> http://localhost:5173
-.venv\Scripts\python seed.py                         # 5. post 30 sample leads
+docker compose up -d --wait                          # Postgres + Redis (project root)
+.venv\Scripts\python -m uvicorn app.main:app         # API       -> http://127.0.0.1:8000/docs
+.venv\Scripts\python -m app.worker                   # worker    -> runs the agent on queued leads
+.venv\Scripts\python -m app.scheduler                # scheduler -> wakes the agent for due follow-ups
+npm --prefix ..\frontend run dev                     # dashboard -> http://localhost:5173
 ```
 
-The first time only, before seeding: train the model and load the product docs.
+The first time only: train the model, load the product docs, then post sample leads.
 
 ```powershell
 .venv\Scripts\python ml\train_model.py
 Invoke-RestMethod -Method Post http://127.0.0.1:8000/admin/ingest
+.venv\Scripts\python seed.py
 ```
 
-**Tests** (Postgres must be running, docs ingested): `.venv\Scripts\python -m pytest` from `backend\` (28 tests).
+**Try the agent on one lead** and print its full decision trace: `.venv\Scripts\python -m app.agent <lead_id>`
+
+**Tests:** `.venv\Scripts\python -m pytest` from `backend\` (103 tests, no real LLM calls; Postgres running, docs ingested).
+
+**Evaluation:** `.venv\Scripts\python -m evals.run` writes [`backend/evals/report.md`](backend/evals/report.md).
+
+**Learning loop:** `.venv\Scripts\python -m ml.retrain` (add `--dry-run` to compare only), and `GET /learning` to see what is being learned.
+
+**Autonomy:** `AGENT_AUTONOMY` in `.env`. Options are `review_all` (a human approves every email), `risk_based` (default: only hot leads, emails that quote prices, and drafts that were corrected) or `full_auto`.
 
 ## Results
 
-### Lead scoring model (X Education dataset, 9,240 leads, stratified 80/20 split, 1,848 test leads)
+### Lead scoring model (X Education dataset, 9,240 leads, stratified 80/20, 1,848 test leads)
 
 | Model | Accuracy | Precision | Recall | F1 | ROC-AUC |
 |---|---|---|---|---|---|
 | Logistic Regression | 0.796 | 0.756 | 0.692 | 0.723 | 0.846 |
 | **Random Forest** (saved) | **0.806** | 0.753 | **0.740** | **0.747** | **0.850** |
 
-Features: Lead Source, Last Activity, TotalVisits, Total Time Spent on Website, Page Views Per Visit. The most important is time on site (0.46 importance). Chosen by ROC-AUC because the product ranks leads by score.
+### Evaluation harness ([full report](backend/evals/report.md))
+
+| Suite | Result |
+|---|---|
+| Retrieval, 32 labelled questions | hit@1 **91%**, hit@3 97%, hit@5 100%, MRR **0.94** |
+| Intent, 42 labelled messages | 42/42. The set is hand-written, so this is likely optimistic |
+| Agent, 12 scenarios (right outcome + required tools + no forbidden tools) | **5/5 passed so far**. The run is partial: Groq's free tier allows 200k tokens/day; finish with `--resume` |
+| Cost per lead | ~6,950 tokens, 4.4 LLM calls, 3.9 s of LLM time |
+| Faithfulness vs the Phase 4 pipeline | The pipeline emailed a broken-sync customer with **2 invented promises**; the agent escalated instead |
 
 ### System
 
 | Metric | Value |
 |---|---|
-| `POST /leads` response time | ~60 ms (202 Accepted) |
-| Background processing per lead | ~1.9 s (LLM ≈ 1.7 s of it) |
-| Drafts passing the number-grounding check | 100% (20 of 20; 19 on the first try, 1 after regeneration) |
-| Retrieval: "how much is the pro plan" | Pro pricing chunk ranked 1st (cosine distance 0.26) |
+| `POST /leads` response time | ~60 ms (202 Accepted; the agent runs in the worker) |
+| Retrain challenger (dry run, 9 platform labels) | benchmark ROC-AUC 0.851 vs champion 0.850; not promoted (too few labels) |
 
 ## API
 
 | Method | Path | What it does |
 |---|---|---|
-| POST | `/leads` | Validate, save, queue processing; returns `202` with the id |
-| GET | `/leads?label=&intent=` | Leads with results, highest score first |
-| GET | `/leads/{id}` | One lead + result |
-| POST | `/leads/{id}/retry` | Re-queue a failed lead |
-| GET | `/stats` | Counts by status / label / intent, avg LLM latency, grounded rate |
-| POST | `/admin/ingest` | Chunk + embed `backend/docs/*.md` into pgvector |
-| GET | `/search?q=&k=` | Top-k doc chunks by cosine distance |
-| GET | `/chunks?ids=` | Chunk texts (shows which facts a draft used) |
-
-Interactive docs: http://127.0.0.1:8000/docs
-
-## Screenshots
-
-> _Placeholder: dashboard with stats cards and leads table_ → `docs/screenshots/dashboard.png`
-
-> _Placeholder: lead detail with drafted message, grounding badge and RAG chunks_ → `docs/screenshots/lead-detail.png`
-
-> _Placeholder: FastAPI /docs page_ → `docs/screenshots/api-docs.png`
+| POST | `/leads` | Validate, save, queue the agent; `202` |
+| GET | `/leads?label=&intent=` · `/leads/{id}` | Leads with score, intent, stage |
+| POST | `/leads/{id}/retry` | Re-run a failed or finished lead |
+| POST / GET | `/leads/{id}/messages` | A reply from the lead (webhook-style, queues the agent) / the email thread |
+| GET | `/leads/{id}/agent-runs` | Every agent run with each tool call, arguments and result |
+| POST | `/leads/{id}/outcome` | Sales team records won/lost: the strongest training label |
+| GET | `/approvals` | Drafts waiting for a human |
+| POST | `/messages/{id}/approve` · `/reject` | Send (optionally edited) or block a draft, with a note |
+| GET | `/meetings` · `/scheduled-actions` | Booked demos · planned follow-ups |
+| GET | `/learning` | Reviewer lessons in use, label counts, last retrain result |
+| GET | `/stats` | Funnel, outcomes, follow-ups, approvals, cost |
+| POST | `/admin/ingest` · GET `/search` · `/chunks` | RAG: load docs, search, show chunks |
+| POST | `/admin/scheduled-actions/{id}/due-now` | Demo helper: make a follow-up due now |
 
 ## Project layout
 
 ```
-docker-compose.yml       Postgres+pgvector and Redis
-backend/app/             FastAPI app: main, db, models, schemas, scoring, rag, llm, outreach, tasks, worker
-backend/ml/              train_model.py, model.joblib, metrics.json, data/
-backend/docs/            6 LeadFlow CRM product docs used for RAG
-backend/tests/           pytest suite
-backend/seed.py          posts 30 sample leads
-frontend/src/            React dashboard (App + 4 components + api.js)
-LEARN.md                 every file and concept explained in simple English
+backend/app/
+  main.py schemas.py models.py db.py migrations.py    API, validation, tables, idempotent migrations
+  scoring.py rag.py llm.py outreach.py               ML score, retrieval, LLM client, intent (+ Phase 4 baseline)
+  agent.py tools.py guardrails.py                    agent loop, 7 tools, fact check + approval policy
+  tasks.py worker.py scheduler.py mailer.py          background jobs, follow-ups, simulated email
+  learning.py                                        reviewer lessons + outcome labels
+backend/ml/          train_model.py, retrain.py, model.joblib, metrics.json, retrain_history.json
+backend/evals/       datasets.py, metrics.py, run.py, report.py, report.md, results/
+backend/docs/        6 LeadFlow CRM product docs (the only source of product facts)
+backend/tests/       103 pytest tests
+frontend/src/        React dashboard
+LEARN.md             every file and concept explained, with interview questions
 ```
 
-## Notes and known limits
+## Known limits (honest list)
 
-- **LLM model:** the brief specified `llama-3.3-70b-versatile`; Groq has retired it, so the default is `openai/gpt-oss-120b`. Switch with `LLM_MODEL` / `LLM_BASE_URL` / `LLM_API_KEY` in `.env` (works with OpenAI and Gemini's OpenAI-compatible endpoints).
-- **Grounding check covers digits only.** A spelled-out number ("ten users") or an invented feature is not caught. It is also strict: numbers the lead wrote themselves get flagged and cause a regeneration.
-- **Windows:** RQ's default worker needs `fork`, so `worker.py` uses `SimpleWorker` + a timer-based timeout. Use `127.0.0.1` rather than `localhost` for scripts: `localhost` tries IPv6 first and adds ~2 s per request.
-- **Groq free tier** has a token-per-minute limit (~4–5 leads/min); the client waits out `429` responses and failed leads can be retried.
-- `create_all` creates tables but does not migrate them; a real deployment would use Alembic.
+- **Email is simulated** (`mailer.py` logs instead of sending). Inbound replies come through `POST /leads/{id}/messages`, standing in for a Gmail/SendGrid webhook.
+- **The fact-check judge is an LLM.** It can miss things, and the agent's faithfulness score uses the same judge, so that number is partly circular. The pipeline baseline is the independent comparison.
+- **Learning data is tiny:** 9 labelled leads, so retraining is refused below 30 labels. The pipeline, rule and history are in place for when the data arrives.
+- **Groq free tier:** 8k tokens/minute and 200k tokens/day. The client waits out 429s, and the eval stops cleanly and resumes.
+- **The dashboard** still shows Phase 7 views (leads, scores, drafts). Agent trace, approvals and meetings are API-only so far.
+- **LLM model:** the brief's `llama-3.3-70b-versatile` was retired by Groq, so the default is `openai/gpt-oss-120b`. Change it with `LLM_MODEL` / `LLM_BASE_URL` / `LLM_API_KEY`.
+- **Windows notes:** RQ uses `SimpleWorker` + a timer timeout (there is no `fork`), and scripts use `127.0.0.1` rather than `localhost` to avoid a ~2 s IPv6 fallback.

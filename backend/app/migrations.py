@@ -23,6 +23,10 @@ COLUMN_MIGRATIONS = [
     "ALTER TABLE messages ADD COLUMN IF NOT EXISTS edited BOOLEAN NOT NULL DEFAULT false",
     # Emails sent before Phase 11 have no sent_at: use their creation time.
     "UPDATE messages SET sent_at = created_at WHERE direction = 'outbound' AND status = 'sent' AND sent_at IS NULL",
+    # Phase 14: learning loop.
+    "ALTER TABLE leads ADD COLUMN IF NOT EXISTS converted BOOLEAN",
+    "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS lessons_used TEXT[]",
+    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS original_body TEXT",
 ]
 
 OUTCOME_TO_STAGE = {"reply_drafted": "contacted", "escalated": "escalated", "disqualified": "disqualified"}

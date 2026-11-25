@@ -55,6 +55,9 @@ class Lead(Base):
     # Where the lead is in the SALES funnel (different from `status`, which is about the job):
     # new -> contacted -> engaged -> meeting_booked, or escalated / disqualified.
     stage: Mapped[str] = mapped_column(String(30), default="new", server_default="new")
+    # Phase 14: the REAL result, recorded by the sales team (True = became a customer).
+    # None = not known yet. This is the best training label the platform can collect.
+    converted: Mapped[bool | None] = mapped_column(Boolean)
 
     # One lead has at most one result. uselist=False makes `lead.result` an object, not a list.
     # cascade: the result belongs to the lead, so deleting the lead deletes its result
@@ -137,6 +140,8 @@ class AgentRun(Base):
     total_tokens: Mapped[int] = mapped_column(Integer, default=0)      # cost tracking
     llm_latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(Text)
+    # Phase 14: reviewer lessons that were in the prompt for this run (so the trace explains them).
+    lessons_used: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -219,6 +224,9 @@ class Message(Base):
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     review_note: Mapped[str | None] = mapped_column(Text)
     edited: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # human changed it
+    # Phase 14: the agent's text before the human edit. Without it an edit destroys the evidence
+    # of what the agent got wrong, and there is nothing to learn from.
+    original_body: Mapped[str | None] = mapped_column(Text)
 
     lead: Mapped[Lead] = relationship(back_populates="messages")
 

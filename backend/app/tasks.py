@@ -70,6 +70,8 @@ def followup_skip_reason(db, lead: Lead, action: ScheduledAction) -> str | None:
         return f"action is {action.status}"  # cancelled after the scheduler claimed it
     if lead.stage in ("disqualified", "meeting_booked", "escalated"):
         return f"lead stage is {lead.stage}"
+    if lead.converted is not None:
+        return "deal closed: the sales team recorded the outcome"  # won or lost, no more nudges
     if lead.last_activity == "Unsubscribed":
         return "lead unsubscribed"
     replied = db.scalar(select(Message.id).where(

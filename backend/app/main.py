@@ -1,19 +1,23 @@
 """FastAPI application: creates the database tables on startup and defines the routes."""
 
+import json
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, contains_eager, selectinload
 
-from app import guardrails, mailer, rag, tasks
+from app import guardrails, learning, mailer, rag, scoring, tasks
 from app.db import Base, SessionLocal, engine, get_db
 from app.migrations import backfill_conversations, run_column_migrations
 from app.models import AgentRun, DocChunk, Lead, LeadResult, Meeting, Message, ScheduledAction
 from app.schemas import (
     AgentRunOut, ApprovalItem, ApproveIn, ChunkOut, ChunkResult, IngestResponse, LeadCreate,
-    LeadOut, LeadQueued, MeetingOut, MessageIn, MessageOut, RejectIn, ScheduledActionOut, Stats,
+    LeadOut, LeadQueued, LearningStatus, MeetingOut, MessageIn, MessageOut, OutcomeIn, RejectIn,
+    ScheduledActionOut, Stats,
 )
+from ml import retrain  # constants and history file of the retraining script (Phase 14)
 
 
 def init_db() -> None:
@@ -114,6 +118,38 @@ def retry_lead(lead_id: int, db: Session = Depends(get_db)):
     db.commit()
     tasks.enqueue_lead(lead.id)
     return LeadQueued(id=lead.id, status=lead.status)
+
+
+@app.post("/leads/{lead_id}/outcome", response_model=LeadOut)
+def record_outcome(lead_id: int, outcome: OutcomeIn, db: Session = Depends(get_db)):
+    """The sales team says how the lead really ended (won = converted). This is the strongest
+    training label for ml/retrain.py, and a closed deal gets no more follow-ups."""
+    lead = db.get(Lead, lead_id)
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    lead.converted = outcome.converted
+    for action in db.scalars(select(ScheduledAction).where(
+            ScheduledAction.lead_id == lead.id, ScheduledAction.status == "pending")):
+        action.status = "cancelled"
+        action.skip_reason = f"deal closed ({'won' if outcome.converted else 'lost'}): {outcome.note or 'no note'}"
+    db.commit()
+    db.refresh(lead)
+    return lead
+
+
+@app.get("/learning", response_model=LearningStatus)
+def learning_status(db: Session = Depends(get_db)):
+    """What the learning loop is using right now: reviewer lessons and outcome labels."""
+    history = (json.loads(retrain.HISTORY_PATH.read_text(encoding="utf-8"))
+               if retrain.HISTORY_PATH.exists() else [])
+    return LearningStatus(
+        lessons_in_use=learning.recent_lessons(db),
+        labels=learning.label_counts(db),
+        min_labels_to_retrain=retrain.MIN_NEW_LABELS,
+        model_file_updated=datetime.fromtimestamp(scoring.MODEL_PATH.stat().st_mtime, tz=timezone.utc),
+        last_retrain=history[-1] if history else None,
+        retrain_attempts=len(history),
+    )
 
 
 @app.get("/stats", response_model=Stats)
@@ -243,6 +279,8 @@ def approve_message(message_id: int, review: ApproveIn, db: Session = Depends(ge
     if review.subject is not None and review.subject != message.subject:
         message.subject, message.edited = review.subject, True
     if review.body is not None and review.body != message.body:
+        # Keep what the agent wrote: the difference is exactly what the agent should learn.
+        message.original_body = message.body
         message.body, message.edited = review.body, True
     message.reviewed_at, message.review_note = func.now(), review.note
     mailer.send(message, db.get(Lead, message.lead_id).email)

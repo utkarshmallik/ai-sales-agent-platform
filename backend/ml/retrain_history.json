@@ -1,0 +1,36 @@
+[
+  {
+    "at": "2026-11-25T21:11:59+00:00",
+    "labels": {
+      "positive": 1,
+      "negative": 8,
+      "unlabelled": 24,
+      "from_sales_team": 0
+    },
+    "dry_run": false,
+    "promoted": false,
+    "reason": "only 9 labelled leads; need at least 30. Model unchanged."
+  },
+  {
+    "at": "2026-11-25T21:12:04+00:00",
+    "labels": {
+      "positive": 1,
+      "negative": 8,
+      "unlabelled": 24,
+      "from_sales_team": 0
+    },
+    "dry_run": true,
+    "promoted": false,
+    "champion": {
+      "benchmark_auc": 0.8499,
+      "platform_auc": null
+    },
+    "challenger": {
+      "benchmark_auc": 0.8512,
+      "platform_auc": null
+    },
+    "platform_train": 8,
+    "platform_holdout": 1,
+    "reason": "not worse on the benchmark (holdout too small to score, so the benchmark decided) (dry run: not promoted)"
+  }
+]

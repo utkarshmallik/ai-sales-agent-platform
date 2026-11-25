@@ -14,6 +14,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.learning import lessons_block, recent_lessons
 from app.llm import complete
 from app.models import AgentRun, AgentStep, Lead, Meeting, Message, ScheduledAction
 from app.tools import IST, MAX_FOLLOWUPS, AgentContext, execute_tool, human_time, tool_specs
@@ -110,8 +111,12 @@ def run_agent(db: Session, lead: Lead, score: float, label: str, intent: dict,
     for meeting in upcoming:
         ctx.add_tool_fact(f"Already booked: a {meeting.duration_min}-minute demo on {human_time(meeting.starts_at)}.")
 
+    # LEARNING LOOP: what human reviewers said about earlier drafts (Phase 14).
+    lessons = recent_lessons(db)
+    run.lessons_used = lessons or None
+
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": SYSTEM_PROMPT + lessons_block(lessons)},
         {"role": "user", "content": build_lead_brief(
             lead, score, label, intent, ctx.now, thread, new_message, upcoming,
             followup=followup, followup_number=followups_used)},
