@@ -9,10 +9,10 @@ from sqlalchemy.orm import Session, contains_eager, selectinload
 from app import rag, tasks
 from app.db import Base, SessionLocal, engine, get_db
 from app.migrations import backfill_conversations, run_column_migrations
-from app.models import AgentRun, DocChunk, Lead, LeadResult, Meeting, Message
+from app.models import AgentRun, DocChunk, Lead, LeadResult, Meeting, Message, ScheduledAction
 from app.schemas import (
     AgentRunOut, ChunkOut, ChunkResult, IngestResponse, LeadCreate, LeadOut, LeadQueued,
-    MeetingOut, MessageIn, MessageOut, Stats,
+    MeetingOut, MessageIn, MessageOut, ScheduledActionOut, Stats,
 )
 
 
@@ -132,6 +132,7 @@ def stats(db: Session = Depends(get_db)):
               .group_by(AgentRun.lead_id).scalar_subquery())
     outcomes = db.execute(select(AgentRun.outcome, func.count())
                           .where(AgentRun.id.in_(latest)).group_by(AgentRun.outcome)).all()
+    action_counts = count_by(ScheduledAction.status)
     avg_steps, avg_tokens = db.execute(
         select(func.avg(AgentRun.steps_count), func.avg(AgentRun.total_tokens))
         .where(AgentRun.id.in_(latest))).one()
@@ -148,6 +149,9 @@ def stats(db: Session = Depends(get_db)):
         by_stage=count_by(Lead.stage),
         meetings_booked=db.scalar(select(func.count()).where(
             Meeting.status == "booked", Meeting.starts_at > func.now())),
+        followups_pending=action_counts.get("pending", 0),
+        followups_sent=action_counts.get("done", 0),
+        followups_skipped=action_counts.get("skipped", 0),
     )
 
 
@@ -196,6 +200,35 @@ def upcoming_meetings(db: Session = Depends(get_db)):
         .order_by(Meeting.starts_at)
     ).all()
     return [MeetingOut.model_validate(m).model_copy(update={"lead_name": name}) for m, name in rows]
+
+
+# ---------------------------------------------------------------- follow-ups
+
+@app.get("/scheduled-actions", response_model=list[ScheduledActionOut])
+def scheduled_actions(status: str | None = Query(None, description="pending / queued / done / skipped / cancelled / failed"),
+                      db: Session = Depends(get_db)):
+    """Follow-ups the agent planned, soonest due first."""
+    stmt = (select(ScheduledAction, Lead.name).join(Lead, Lead.id == ScheduledAction.lead_id)
+            .order_by(ScheduledAction.due_at))
+    if status:
+        stmt = stmt.where(ScheduledAction.status == status)
+    return [ScheduledActionOut.model_validate(a).model_copy(update={"lead_name": name})
+            for a, name in db.execute(stmt).all()]
+
+
+@app.post("/admin/scheduled-actions/{action_id}/due-now", response_model=ScheduledActionOut)
+def make_due_now(action_id: int, db: Session = Depends(get_db)):
+    """Demo/testing helper: make a pending follow-up due immediately instead of in N days.
+    The scheduler picks it up on its next round."""
+    action = db.get(ScheduledAction, action_id)
+    if action is None:
+        raise HTTPException(status_code=404, detail="Scheduled action not found")
+    if action.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Only pending actions can be moved (status is {action.status})")
+    action.due_at = func.now()
+    db.commit()
+    db.refresh(action)
+    return action
 
 
 @app.get("/leads/{lead_id}/agent-runs", response_model=list[AgentRunOut])

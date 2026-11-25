@@ -44,3 +44,8 @@ def test_extract_numbers_normalises_commas():
 def test_extract_numbers_ignores_leading_zeros():
     # "01 December" and "1 Dec" are the same date; "09:00" and "9:00" the same time.
     assert extract_numbers("Tuesday 01 December, 09:00") == extract_numbers("Tuesday 1 Dec, 9:00")
+
+
+def test_intent_validator_accepts_later():
+    result = parse_intent('{"intent": "later", "confidence": 0.8, "reason": "will get back next week"}')
+    assert result is not None and result.intent == "later"

@@ -189,7 +189,9 @@ class ScheduledAction(Base):
     kind: Mapped[str] = mapped_column(String(20), default="followup")
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     note: Mapped[str | None] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending / done / cancelled
+    # pending -> queued (scheduler claimed it) -> done / skipped, or cancelled before it was due
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    skip_reason: Mapped[str | None] = mapped_column(Text)  # why a due follow-up was not sent
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

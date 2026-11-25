@@ -15,9 +15,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.llm import complete
-from app.models import AgentRun, AgentStep, Lead, Meeting, Message
+from app.models import AgentRun, AgentStep, Lead, Meeting, Message, ScheduledAction
 from app.outreach import extract_numbers
-from app.tools import IST, AgentContext, execute_tool, tool_specs
+from app.tools import IST, MAX_FOLLOWUPS, AgentContext, execute_tool, tool_specs
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +39,9 @@ Rules:
 9. Emails: friendly, specific to the lead, max 120 words, greet by first name, include a subject line, sign off as "The LeadFlow Team".
 10. If a tool returns an error, read it and fix your call.
 11. When done, answer with one sentence (no tool call) summarising what you did and why.
-12. Replies: read the whole conversation and answer what is NEW. If the lead accepts a slot we offered, call book_meeting with that slot's exact start time, then draft_reply to confirm it. If they want another time, call propose_meeting_slots again. Don't repeat information we already sent unless asked."""
+12. Replies: read the whole conversation and answer what is NEW. If the lead accepts a slot we offered, call book_meeting with that slot's exact start time, then draft_reply to confirm it. If they want another time, call propose_meeting_slots again. Don't repeat information we already sent unless asked.
+13. Follow-ups (the lead has gone quiet): send ONE short nudge (max 100 words) that adds something useful and new from the docs or offers a demo; don't repeat the previous email. Keep the subject as a reply to the earlier one. On the last allowed follow-up, say politely that this is the last message and how to reach us, and do not schedule another. Otherwise you may schedule the next follow-up (a few days later).
+14. "Later" replies (thanks / will discuss internally / will get back to you): send a SHORT, friendly acknowledgement with no pressure and no new sales pitch, then schedule_followup for when they said (e.g. "next week" = 7 days)."""
 
 
 def _format_thread(thread: list[Message]) -> str:
@@ -54,7 +56,8 @@ def _format_thread(thread: list[Message]) -> str:
 
 def build_lead_brief(lead: Lead, score: float, label: str, intent: dict, now: datetime,
                      thread: list[Message], new_message: Message | None,
-                     upcoming: list[Meeting]) -> str:
+                     upcoming: list[Meeting], followup: ScheduledAction | None = None,
+                     followup_number: int = 0) -> str:
     """The agent's starting observation: who the lead is, the conversation so far, what's new."""
     profile = {
         "lead_id": lead.id, "name": lead.name, "company": lead.company, "email": lead.email,
@@ -67,6 +70,14 @@ def build_lead_brief(lead: Lead, score: float, label: str, intent: dict, now: da
     }
     brief = (f"Current time: {now.strftime('%A %d %B %Y, %H:%M IST')}\n\n"
              f"LEAD PROFILE:\n{json.dumps(profile, indent=2)}\n\n")
+    if followup is not None:  # the lead went quiet
+        last_ours = next((m for m in reversed(thread) if m.direction == "outbound"), None)
+        since = last_ours.created_at.astimezone(IST).strftime("%A %d %B") if last_ours else "our last email"
+        final = " This is the LAST allowed follow-up." if followup_number >= MAX_FOLLOWUPS else ""
+        return (brief + f"CONVERSATION SO FAR (oldest first):\n{_format_thread(thread)}\n\n"
+                f"FOLLOW-UP DUE: no reply since {since}. This is follow-up {followup_number} "
+                f"of max {MAX_FOLLOWUPS}.{final}\nPlanned reason: {followup.note or '-'}\n\n"
+                "Decide what to do and use your tools.")
     if new_message is None:  # first contact
         return brief + f"LEAD MESSAGE:\n{lead.message or '(no message)'}\n\nDecide what to do and use your tools."
     return (brief + f"CONVERSATION SO FAR (oldest first):\n{_format_thread(thread)}\n\n"
@@ -76,14 +87,19 @@ def build_lead_brief(lead: Lead, score: float, label: str, intent: dict, now: da
 
 def run_agent(db: Session, lead: Lead, score: float, label: str, intent: dict,
               trigger: str = "new_lead", new_message: Message | None = None,
+              followup: ScheduledAction | None = None, followups_done: int = 0,
               ) -> tuple[AgentRun, AgentContext]:
-    """Run the agent loop for one lead. `new_message` is the lead's latest reply (None for a
-    brand-new lead). Returns the saved run and the context (retrieved chunks, booking)."""
+    """Run the agent loop for one lead.
+    trigger: new_lead | reply (new_message = the reply) | followup (followup = the due action).
+    Returns the saved run and the context (retrieved chunks, booking)."""
     run = AgentRun(lead_id=lead.id, trigger=trigger, status="running")
     db.add(run)
     db.commit()  # visible as "running" straight away
 
-    ctx = AgentContext(db=db, lead=lead, run=run, intent=intent["intent"])
+    # A follow-up run IS a nudge, so it counts towards the limit straight away.
+    followups_used = followups_done + (1 if trigger == "followup" else 0)
+    ctx = AgentContext(db=db, lead=lead, run=run, intent=intent["intent"],
+                       trigger=trigger, followups_used=followups_used)
     # MEMORY: everything said before the new reply.
     thread = [m for m in lead.messages if new_message is None or m.id != new_message.id]
     # Numbers in emails we already sent passed the grounding check then, so they may be repeated.
@@ -96,7 +112,8 @@ def run_agent(db: Session, lead: Lead, score: float, label: str, intent: dict,
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": build_lead_brief(
-            lead, score, label, intent, ctx.now, thread, new_message, upcoming)},
+            lead, score, label, intent, ctx.now, thread, new_message, upcoming,
+            followup=followup, followup_number=followups_used)},
     ]
     tools = tool_specs()
     nudges = 0

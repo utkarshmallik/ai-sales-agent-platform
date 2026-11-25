@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 # The only labels the LLM is allowed to return.
-Intent = Literal["pricing", "demo_request", "support", "not_interested", "spam"]
+Intent = Literal["pricing", "demo_request", "support", "later", "not_interested", "spam"]
 
 # Same values as the training data, so the ML model recognises them (see ml/train_model.py).
 LeadSource = Literal[
@@ -92,6 +92,22 @@ class Stats(BaseModel):
     avg_agent_tokens: float | None      # cost per run
     by_stage: dict[str, int]            # sales funnel
     meetings_booked: int                # upcoming demos
+    followups_pending: int              # planned, not yet due
+    followups_sent: int                 # nudges actually sent
+    followups_skipped: int              # due, but rules said no (e.g. the lead replied)
+
+
+class ScheduledActionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    lead_id: int
+    lead_name: str | None = None
+    kind: str
+    due_at: datetime
+    note: str | None
+    status: str
+    skip_reason: str | None
+    created_at: datetime
 
 
 # ---------------------------------------------------------------- conversations

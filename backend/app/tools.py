@@ -26,8 +26,17 @@ WORK_START, WORK_END = time(9, 0), time(18, 0)
 SLOT_MINUTES = 30
 MAX_EMAIL_WORDS = 150
 MAX_DRAFT_REJECTIONS = 3
+MAX_FOLLOWUPS = 3            # nudges per lead with no reply; more than this is spammy
+MAX_FOLLOWUP_WORDS = 100     # nudges must be shorter than first emails
+FOLLOWUP_SEND_TIME = time(10, 0)
 OUTCOME_TOOLS = {"draft_reply", "escalate_to_human", "disqualify_lead"}
 DO_NOT_CONTACT_INTENTS = {"not_interested", "spam"}
+
+
+def human_time(moment: datetime) -> str:
+    """One date format for every tool: 'Tuesday 1 December, 11:00 IST' (no leading zero)."""
+    moment = moment.astimezone(IST)
+    return f"{moment.strftime('%A')} {moment.day} {moment.strftime('%B, %H:%M')} IST"
 
 
 @dataclass
@@ -45,6 +54,8 @@ class AgentContext:
     outcome: str | None = None
     draft_rejections: int = 0
     booked_meeting: Meeting | None = None  # set by book_meeting
+    trigger: str = "new_lead"              # new_lead / reply / followup
+    followups_used: int = 0                # nudges sent so far (including this run if it is one)
 
     def allowed_numbers(self) -> set[str]:
         """Numbers a draft may contain: from retrieved docs or trusted sources, nothing else."""
@@ -127,8 +138,7 @@ def propose_meeting_slots(ctx: AgentContext, args: ProposeSlotsArgs) -> dict:
                     slots.append(start)
                     break  # one slot per day
         day += timedelta(days=1)
-    # "Tuesday 1 December, 11:00 IST" (no leading zero on the day, the way people write it)
-    labels = [f"{s.strftime('%A')} {s.day} {s.strftime('%B, %H:%M')} IST" for s in slots]
+    labels = [human_time(s) for s in slots]
     # Numbers the draft may use: the slot dates/times and the meeting length.
     ctx.trusted_numbers |= extract_numbers(" ".join(labels)) | {str(SLOT_MINUTES)}
     return {"slots": [{"start": s.isoformat(), "label": label} for s, label in zip(slots, labels)],
@@ -172,7 +182,7 @@ def book_meeting(ctx: AgentContext, args: BookMeetingArgs) -> dict:
         rescheduled.append(old.starts_at.astimezone(IST).isoformat())
     ctx.booked_meeting = meeting
     _cancel_pending_actions(ctx)  # booked: no follow-up nudge needed
-    label = f"{start.strftime('%A')} {start.day} {start.strftime('%B, %H:%M')} IST"
+    label = human_time(start)
     ctx.trusted_numbers |= extract_numbers(label) | {str(SLOT_MINUTES)}
     return {"booked": True, "label": label, "start": start.isoformat(),
             "duration_minutes": SLOT_MINUTES, "cancelled_previous": rescheduled}
@@ -182,11 +192,12 @@ def draft_reply(ctx: AgentContext, args: DraftReplyArgs) -> dict:
     # Guardrail 1: never contact people who said stop / spammers.
     if ctx.intent in DO_NOT_CONTACT_INTENTS or ctx.lead.last_activity == "Unsubscribed":
         raise ToolError("Policy: this lead must not be contacted. Use disqualify_lead instead.")
-    # Guardrail 2: keep it short.
+    # Guardrail 2: keep it short (follow-up nudges even shorter).
     words = len(args.body.split())
-    if words > MAX_EMAIL_WORDS:
+    limit = MAX_FOLLOWUP_WORDS if ctx.trigger == "followup" else MAX_EMAIL_WORDS
+    if words > limit:
         _reject(ctx)
-        raise ToolError(f"Body is {words} words; maximum is {MAX_EMAIL_WORDS}. Shorten it.")
+        raise ToolError(f"Body is {words} words; maximum is {limit}. Shorten it.")
     # Guardrail 3 (hallucination check): every number must come from docs or tool results.
     bad = sorted(extract_numbers(args.subject + " " + args.body) - ctx.allowed_numbers())
     if bad:
@@ -205,15 +216,35 @@ def _reject(ctx: AgentContext) -> None:
         raise ToolError("Draft rejected too many times. Call escalate_to_human now.")
 
 
+def next_business_time(moment: datetime) -> datetime:
+    """Move a send time into business hours: Mon-Fri, 9:00-18:00 IST.
+    Too early -> 10:00 the same day; too late or weekend -> 10:00 on the next working day."""
+    moment = moment.astimezone(IST)
+    if moment.weekday() < 5 and WORK_START <= moment.time() <= WORK_END:
+        return moment
+    day = moment.date()
+    if moment.weekday() >= 5 or moment.time() > WORK_END:
+        day += timedelta(days=1)
+    while day.weekday() >= 5:
+        day += timedelta(days=1)
+    return datetime.combine(day, FOLLOWUP_SEND_TIME, IST)
+
+
 def schedule_followup(ctx: AgentContext, args: ScheduleFollowupArgs) -> dict:
     if ctx.intent in DO_NOT_CONTACT_INTENTS:
         raise ToolError("Policy: do not schedule follow-ups for this lead.")
-    due = ctx.now + timedelta(days=args.days)
+    if ctx.booked_meeting:
+        raise ToolError("A meeting is booked: no follow-up needed.")
+    if ctx.followups_used >= MAX_FOLLOWUPS:
+        raise ToolError(f"Limit reached: this lead already got {MAX_FOLLOWUPS} follow-ups. "
+                        "Do not schedule more.")
+    due = next_business_time(ctx.now + timedelta(days=args.days))
     # One active follow-up per lead: a newer plan replaces an older one.
     _cancel_pending_actions(ctx)
     ctx.db.add(ScheduledAction(lead_id=ctx.lead.id, run_id=ctx.run.id, kind="followup",
                                due_at=due, note=args.note))
-    return {"scheduled_for": due.strftime("%A %d %B")}
+    return {"scheduled_for": human_time(due),
+            "followups_used": ctx.followups_used, "max_followups": MAX_FOLLOWUPS}
 
 
 def escalate_to_human(ctx: AgentContext, args: EscalateArgs) -> dict:

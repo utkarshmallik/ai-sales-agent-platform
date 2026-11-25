@@ -27,8 +27,11 @@ Allowed labels:
 - "pricing": asks about cost, plans, discounts, billing or what a plan includes
 - "demo_request": wants a demo, a trial, a call or a meeting with sales
 - "support": an existing customer with a problem or a how-to question
-- "not_interested": declines, asks to stop contact or unsubscribe
-- "spam": advertising, irrelevant, gibberish or offers to sell US something"""
+- "later": positive or neutral but not ready yet: thanks, needs time, will discuss internally, will get back to us
+- "not_interested": clearly declines (e.g. chose another product, no budget, no need) or asks to stop contact / unsubscribe
+- "spam": advertising, irrelevant, gibberish or offers to sell US something
+
+"Will get back to you" is "later", NOT "not_interested". Only use "not_interested" when they clearly say no."""
 
 
 def parse_intent(raw: str) -> IntentResult | None:

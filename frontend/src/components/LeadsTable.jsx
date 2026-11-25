@@ -1,6 +1,6 @@
 // Table of leads (already sorted by score by the API) with label/intent filters; click a row to select it.
 const LABELS = ["hot", "warm", "cold"];
-const INTENTS = ["pricing", "demo_request", "support", "not_interested", "spam", "unknown"];
+const INTENTS = ["pricing", "demo_request", "support", "later", "not_interested", "spam", "unknown"];
 
 export default function LeadsTable({ leads, filters, onFiltersChange, selectedId, onSelect }) {
   // Update one filter while keeping the other: {...filters, label: "hot"}.

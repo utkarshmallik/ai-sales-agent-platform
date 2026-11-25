@@ -13,6 +13,8 @@ from app.models import AgentRun, Lead, Message
 COLUMN_MIGRATIONS = [
     # Phase 9: sales funnel stage on each lead.
     "ALTER TABLE leads ADD COLUMN IF NOT EXISTS stage VARCHAR(30) NOT NULL DEFAULT 'new'",
+    # Phase 10: why the scheduler skipped a due follow-up.
+    "ALTER TABLE scheduled_actions ADD COLUMN IF NOT EXISTS skip_reason TEXT",
 ]
 
 OUTCOME_TO_STAGE = {"reply_drafted": "contacted", "escalated": "escalated", "disqualified": "disqualified"}
