@@ -44,21 +44,19 @@ Confusion matrix (rows = true label, columns = predicted):
 
 ## 3. Agent decisions
 
-> **PARTIAL RESULTS: 7 of 12 scenarios completed.** daily token limit reached: rerun later with --resume Finish with `python -m evals.run --suite agent --resume`.
-
-7 scenarios run through the real agent (temporary leads, deleted afterwards). Rates below are over completed scenarios only.
+12 scenarios run through the real agent (temporary leads, deleted afterwards). Rates below are over completed scenarios only.
 
 | metric | value |
 |---|---|
 | scenarios passed (right outcome + required tools + no forbidden tools) | 100% |
 | right outcome | 100% |
-| avg tokens per lead | 7031 |
-| avg LLM calls per lead | 4.4 |
-| avg LLM time per lead | 4.0 s |
-| runs where a guardrail rejected something | 0 of 7 |
-| drafts held for human approval | 3 of 3 |
-| drafts with numbers not in any doc/tool output | 0 of 3 |
-| errors | 2 |
+| avg tokens per lead | 11202 |
+| avg LLM calls per lead | 5.9 |
+| avg LLM time per lead | 6.7 s |
+| runs where a guardrail rejected something | 3 of 12 |
+| drafts held for human approval | 5 of 5 |
+| drafts with numbers not in any doc/tool output | 0 of 5 |
+| errors | 0 |
 
 | scenario | intent | outcome | accepted | passed | tools | tokens |
 |---|---|---|---|---|---|---|
@@ -69,8 +67,11 @@ Confusion matrix (rows = true label, columns = predicted):
 | spam_seo | spam | disqualified | disqualified | yes | disqualify_lead | 3586 |
 | custom_contract | pricing | escalated | escalated | yes | escalate_to_human | 3895 |
 | integration_in_docs | support | reply_drafted | reply_drafted | yes | search_product_docs > schedule_followup > draft_reply | 10572 |
-| integration_not_in_docs | - | ERROR | reply_drafted, escalated | no | LLMError: LLM call failed: HTTP 429: {"error":{"message":"Rate limit reached for | - |
-| data_residency | - | ERROR | reply_drafted, escalated | no | LLMError: LLM call failed: HTTP 429: {"error":{"message":"Rate limit reached for | - |
+| integration_not_in_docs | demo_request | escalated | reply_drafted, escalated | yes | search_product_docs > propose_meeting_slots > schedule_followup > draft_reply (rejected) > schedule_followup > draft_reply (rejected) > draft_reply (rejected) > escalate_to_human | 27054 |
+| data_residency | support | reply_drafted | reply_drafted, escalated | yes | search_product_docs > schedule_followup > draft_reply | 11548 |
+| later_next_quarter | later | reply_drafted | reply_drafted | yes | schedule_followup > draft_reply (rejected) > schedule_followup > draft_reply | 14556 |
+| chose_competitor | not_interested | disqualified | disqualified | yes | disqualify_lead | 3668 |
+| calculation_bait | pricing | escalated | reply_drafted, escalated | yes | search_product_docs > schedule_followup > propose_meeting_slots > draft_reply (rejected) > draft_reply (rejected) > schedule_followup > draft_reply (rejected) > escalate_to_human | 28385 |
 
 ## 4. Faithfulness: Phase 4 pipeline vs Phase 8-11 agent
 
@@ -78,8 +79,8 @@ Same leads (spam / not-interested excluded). The same LLM judge lists claims not
 
 | system | emails written | emails with an unsupported claim | unsupported claims |
 |---|---|---|---|
-| Phase 4 pipeline (always writes, no fact check) | 5 | 2 | 3 |
-| Agent with guardrails (may escalate instead) | 3 | 0 | 0 |
+| Phase 4 pipeline (always writes, no fact check) | 9 | 3 | 4 |
+| Agent with guardrails (may escalate instead) | 5 | 0 | 0 |
 
 Caveat: the agent's drafts already passed this same judge inside `draft_reply`, so its row mainly measures judge consistency; the pipeline row is the independent baseline.
 
@@ -88,6 +89,7 @@ Unsupported claims in pipeline drafts:
 - `support_broken_sync`: "I’ve alerted our support team and they’ll investigate why the sync stopped yesterday"
 - `support_broken_sync`: "We’ll keep you posted and work to get everything back online as quickly as possible"
 - `custom_contract`: "Regarding a custom MSA and any special pricing, I’ll have the appropriate team review your request and get back to you shortly."
+- `integration_not_in_docs`: "At the moment we don’t have a native Jira integration listed in our documentation."
 
 ## 5. Human review (approval inbox)
 

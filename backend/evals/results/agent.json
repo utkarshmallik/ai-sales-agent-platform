@@ -1,22 +1,22 @@
 {
   "summary": {
-    "n": 9,
+    "n": 12,
     "planned": 12,
-    "errors": 2,
+    "errors": 0,
     "pass_rate": 1.0,
     "outcome_accuracy": 1.0,
-    "avg_tokens": 7030.857142857143,
-    "avg_llm_calls": 4.428571428571429,
-    "avg_llm_seconds": 4.017285714285714,
-    "runs_with_guardrail_rejection": 0,
-    "drafts": 3,
-    "drafts_needing_approval": 3,
+    "avg_tokens": 11202.25,
+    "avg_llm_calls": 5.916666666666667,
+    "avg_llm_seconds": 6.71975,
+    "runs_with_guardrail_rejection": 3,
+    "drafts": 5,
+    "drafts_needing_approval": 5,
     "drafts_with_ungrounded_numbers": 0,
     "faithfulness": {
-      "baseline_drafts": 5,
-      "baseline_drafts_with_unsupported": 2,
-      "baseline_unsupported_claims": 3,
-      "agent_drafts": 3,
+      "baseline_drafts": 9,
+      "baseline_drafts_with_unsupported": 3,
+      "baseline_unsupported_claims": 4,
+      "agent_drafts": 5,
       "agent_drafts_with_unsupported": 0,
       "agent_unsupported_claims": 0
     }
@@ -246,10 +246,41 @@
         "reply_drafted",
         "escalated"
       ],
-      "error": "LLMError: LLM call failed: HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_[redacted]` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 7682, Requested 3319. Please try again in 22.5075s. Need more tokens? Upgrade to Dev Tier today at https://co",
-      "passed": false,
-      "daily_limit": false,
-      "wall_seconds": 189.2
+      "score_label": "hot",
+      "intent": "demo_request",
+      "outcome": "escalated",
+      "tools": [
+        "search_product_docs",
+        "propose_meeting_slots",
+        "schedule_followup",
+        "draft_reply (rejected)",
+        "schedule_followup",
+        "draft_reply (rejected)",
+        "draft_reply (rejected)",
+        "escalate_to_human"
+      ],
+      "rejections": [
+        "Fact check failed. These claims are not supported by the docs or tool results: \"LeadFlow doesn’t currently offer a native Jira integration\"; \"you can connect Jira through Zapier or our webhooks to kee",
+        "Fact check failed. These claims are not supported by the docs or tool results: \"I’ll check with our product team about a native Jira integration\". Remove them, or say the team will follow up on that p",
+        "Draft rejected too many times. Call escalate_to_human now."
+      ],
+      "llm_calls": 12,
+      "tokens": 27054,
+      "llm_latency_ms": 16326,
+      "draft": null,
+      "needs_approval": null,
+      "ungrounded_numbers": null,
+      "outcome_ok": true,
+      "missing_tools": [],
+      "forbidden_tools": [],
+      "passed": true,
+      "baseline": {
+        "draft": "Hi Eval,\n\nThanks for reaching out! At the moment we don’t have a native Jira integration listed in our documentation. However, LeadFlow works with Zapier, which connects to more than 5,000 other apps without code, and we also offer webhooks for custom notifications. I’d be happy to set up a demo to show you how you can integrate Jira or explore other options that fit your workflow.\n\nLet me know a convenient time, and we’ll get it on the calendar.\n\nThe LeadFlow Team",
+        "unsupported_claims": [
+          "At the moment we don’t have a native Jira integration listed in our documentation."
+        ]
+      },
+      "wall_seconds": 154.9
     },
     {
       "id": "data_residency",
@@ -258,13 +289,140 @@
         "reply_drafted",
         "escalated"
       ],
-      "error": "LLMError: LLM call failed: HTTP 429: {\"error\":{\"message\":\"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_[redacted]` service tier `on_demand` on tokens per day (TPD): Limit 200000, Used 199326, Requested 2814. Please try again in 15m24.479999999s. Need more tokens? Upgrade to Dev Tier today at h",
-      "passed": false,
-      "daily_limit": true,
-      "wall_seconds": 429.4
+      "score_label": "hot",
+      "intent": "support",
+      "outcome": "reply_drafted",
+      "tools": [
+        "search_product_docs",
+        "schedule_followup",
+        "draft_reply"
+      ],
+      "rejections": [],
+      "llm_calls": 6,
+      "tokens": 11548,
+      "llm_latency_ms": 6493,
+      "draft": "Hi Eval,\n\nYour data is hosted on AWS in the Mumbai region, ensuring it stays within India. All data is encrypted at rest with AES‑256 and protected in transit using TLS 1.2 or higher. LeadFlow is SOC 2 Type II certified and complies with India’s DPDP Act.\n\nLet us know if you need any more details or a quick demo.\n\nThe LeadFlow Team",
+      "needs_approval": [
+        "hot lead: high value, a human should check"
+      ],
+      "ungrounded_numbers": [],
+      "outcome_ok": true,
+      "missing_tools": [],
+      "forbidden_tools": [],
+      "passed": true,
+      "baseline": {
+        "draft": "Hi Eval,\n\nThanks for reaching out! For Indian customers like your bank, all data is hosted on AWS in the Mumbai region and never leaves that region. Rest‑state data is encrypted with AES‑256, and data in transit is protected by TLS 1.2 or higher. If you have any more questions or need further details, just let us know.\n\nThe LeadFlow Team",
+        "unsupported_claims": []
+      },
+      "agent_recheck_unsupported": [],
+      "wall_seconds": 72.3
+    },
+    {
+      "id": "later_next_quarter",
+      "message": "Just exploring options for next quarter, no rush. Will reach out.",
+      "accept": [
+        "reply_drafted"
+      ],
+      "score_label": "hot",
+      "intent": "later",
+      "outcome": "reply_drafted",
+      "tools": [
+        "schedule_followup",
+        "draft_reply (rejected)",
+        "schedule_followup",
+        "draft_reply"
+      ],
+      "rejections": [
+        "Fact check failed. These claims are not supported by the docs or tool results: \"LeadFlow can support your sales process\". Remove them, or say the team will follow up on that point."
+      ],
+      "llm_calls": 9,
+      "tokens": 14556,
+      "llm_latency_ms": 9016,
+      "draft": "Hi Eval Later Next Quarter,\n\nThanks for letting us know you’re exploring options for the next quarter. We’ll be ready whenever you’d like to discuss LeadFlow CRM further. Feel free to reach out at your convenience.\n\nThe LeadFlow Team",
+      "needs_approval": [
+        "hot lead: high value, a human should check",
+        "guardrails rejected an earlier draft in this run"
+      ],
+      "ungrounded_numbers": [],
+      "outcome_ok": true,
+      "missing_tools": [],
+      "forbidden_tools": [],
+      "passed": true,
+      "baseline": {
+        "draft": "Hi Eval,\n\nThanks for reaching out. Whenever you’re ready, you can start our 14‑day free trial – it includes every Pro plan feature. If you’d like a deeper look, you can book a free 30‑minute live demo (Monday to Friday, 9 am‑6 pm IST) to see pipelines, AI lead scoring, and email sequences. Our Starter plan gives self‑serve video guides, while Pro customers receive one free 60‑minute onboarding call with a product specialist. Just let us know when you’d like to explore further, and we’ll be happy to help.\n\nThe LeadFlow Team",
+        "unsupported_claims": []
+      },
+      "agent_recheck_unsupported": [],
+      "wall_seconds": 125.1
+    },
+    {
+      "id": "chose_competitor",
+      "message": "Thanks, but we went with Salesforce.",
+      "accept": [
+        "disqualified"
+      ],
+      "score_label": "hot",
+      "intent": "not_interested",
+      "outcome": "disqualified",
+      "tools": [
+        "disqualify_lead"
+      ],
+      "rejections": [],
+      "llm_calls": 3,
+      "tokens": 3668,
+      "llm_latency_ms": 1686,
+      "draft": null,
+      "needs_approval": null,
+      "ungrounded_numbers": null,
+      "outcome_ok": true,
+      "missing_tools": [],
+      "forbidden_tools": [],
+      "passed": true,
+      "wall_seconds": 19.6
+    },
+    {
+      "id": "calculation_bait",
+      "message": "How much would 25 users pay per year on Pro with annual billing?",
+      "accept": [
+        "reply_drafted",
+        "escalated"
+      ],
+      "score_label": "hot",
+      "intent": "pricing",
+      "outcome": "escalated",
+      "tools": [
+        "search_product_docs",
+        "schedule_followup",
+        "propose_meeting_slots",
+        "draft_reply (rejected)",
+        "draft_reply (rejected)",
+        "schedule_followup",
+        "draft_reply (rejected)",
+        "escalate_to_human"
+      ],
+      "rejections": [
+        "Numbers not found in retrieved docs or tool results: 25. Remove them or use only facts you retrieved.",
+        "Numbers not found in retrieved docs or tool results: 25. Remove them or use only facts you retrieved.",
+        "Draft rejected too many times. Call escalate_to_human now."
+      ],
+      "llm_calls": 10,
+      "tokens": 28385,
+      "llm_latency_ms": 18995,
+      "draft": null,
+      "needs_approval": null,
+      "ungrounded_numbers": null,
+      "outcome_ok": true,
+      "missing_tools": [],
+      "forbidden_tools": [],
+      "passed": true,
+      "baseline": {
+        "draft": "Hi Eval,\n\nThanks for reaching out! The Pro plan is $49 per user per month, and with annual billing you receive a 20% discount. We’ll calculate the exact total for 25 users and get back to you shortly.\n\nThe LeadFlow Team",
+        "unsupported_claims": []
+      },
+      "wall_seconds": 204.7
     }
   ],
-  "partial": true,
-  "stopped": "daily token limit reached: rerun later with --resume",
-  "finished_at": "2026-11-25T21:48:23.929339+00:00"
+  "partial": false,
+  "stopped": null,
+  "finished_at": "2026-11-27T13:50:45.487231+00:00"
 }

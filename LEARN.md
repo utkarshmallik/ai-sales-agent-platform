@@ -219,7 +219,7 @@ This file explains the project in simple English: first the big picture, then **
   - *Is 42/42 on intent believable?* Not fully: I wrote the messages myself, so they are clearer than real email. Real accuracy needs real, messy, labelled replies.
 
 ### `backend/tests/` and `backend/pytest.ini`
-- **What:** 104 tests, none of which call the real LLM.
+- **What:** 105 tests, none of which call the real LLM.
   - Phase 1–7: `test_api`, `test_scoring`, `test_rag`, `test_outreach`.
   - `test_agent`: a *scripted* fake LLM replays tool calls. It checks a wrong price gets rejected and fixed, a not-interested lead can't be emailed, and the safety net escalates.
   - `test_conversation` (replies, booking, stages), `test_followups` (skip rules, SKIP LOCKED claim, business hours), `test_guardrails` (judge fails closed, contact limit, approval inbox).
@@ -362,11 +362,11 @@ Test each layer separately with labelled data: **retrieval** (hit@k, MRR), **cla
 | Best model | **Random Forest, ROC-AUC 0.850** (vs Logistic Regression 0.846) |
 | `POST /leads` response time | **~60 ms** (202 Accepted) |
 | Agent tools | **7** (docs search, slots, booking, draft, follow-up, escalate, disqualify) |
-| Agent cost per lead | **~6,950 tokens, 4.4 LLM calls, 3.9 s** LLM time (eval average) |
+| Agent cost per lead | **~11,200 tokens, 5.9 LLM calls, 6.7 s** LLM time (eval average; 3.6k for spam, 28k for the hardest case) |
 | Retrieval quality | **hit@1 91%, hit@5 100%, MRR 0.94** on 32 labelled questions |
-| Agent scenarios | **5/5 passed** (partial run of 12; Groq daily limit) |
-| Faithfulness | Phase 4 pipeline: 1 of 3 emails had invented claims; agent: 0 of 2, escalated the risky case |
-| Tests | **104 pytest tests**, no real LLM calls |
+| Agent scenarios | **12/12 passed**, 0 errors; guardrails rejected a draft in 3 runs |
+| Faithfulness | Phase 4 pipeline: 3 of 9 emails had unsupported claims (4 claims); agent: 0 of 5, escalated the risky cases |
+| Tests | **105 pytest tests**, no real LLM calls |
 
 ## 5. Real problems you solved (great "tell me about a challenge" stories)
 
@@ -380,4 +380,6 @@ Test each layer separately with labelled data: **retrieval** (hit@k, MRR), **cla
 8. **A judge that failed open:** the first judge treated a reply *missing* the `unsupported_claims` key as "nothing unsupported". Making the field required turned that into a rejection. Always ask "what happens when the checker itself breaks?"
 9. **A missing intent caused bad escalations:** "will discuss internally, get back to you" was classified as not_interested. Adding a `later` intent (short acknowledgement + follow-up) fixed it. Small taxonomy choices change agent behaviour.
 10. **Hitting the daily token limit mid-evaluation:** the harness now saves after each scenario, stops cleanly on the daily-limit error, isolates baseline failures, and resumes. Cost and quotas are part of the design, not an afterthought.
-11. **Too little data to retrain:** the honest answer was to build the loop with a minimum-label guard and a dry-run mode, not to fake a "model improved" result.
+11. **The "calculation bait" scenario:** a lead asked what 25 users would pay per year on Pro with annual billing (the docs give the per-user price and the annual discount, not the total). The Phase 4 pipeline computed $39.20 and $11,760 itself. Its number check caught that, but its one regeneration still left an ungrounded number, and it would have sent the email anyway. The agent had three drafts rejected by the guardrails, then **escalated** to a human. Being able to say "no" is the point of the design.
+12. **The judge isn't perfect either:** one claim it flagged in a pipeline email ("we don't have a native Jira integration listed in our documentation") is arguably true. LLM-as-judge numbers need a human spot-check before you trust them.
+13. **Too little data to retrain:** the honest answer was to build the loop with a minimum-label guard and a dry-run mode, not to fake a "model improved" result.

@@ -73,7 +73,7 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/admin/ingest
 
 **Try the agent on one lead** and print its full decision trace: `.venv\Scripts\python -m app.agent <lead_id>`
 
-**Tests:** `.venv\Scripts\python -m pytest` from `backend\` (104 tests, no real LLM calls; Postgres running, docs ingested).
+**Tests:** `.venv\Scripts\python -m pytest` from `backend\` (105 tests, no real LLM calls; Postgres running, docs ingested).
 
 **Evaluation:** `.venv\Scripts\python -m evals.run` writes [`backend/evals/report.md`](backend/evals/report.md).
 
@@ -96,9 +96,9 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/admin/ingest
 |---|---|
 | Retrieval, 32 labelled questions | hit@1 **91%**, hit@3 97%, hit@5 100%, MRR **0.94** |
 | Intent, 42 labelled messages | 42/42. The set is hand-written, so this is likely optimistic |
-| Agent, 12 scenarios (right outcome + required tools + no forbidden tools) | **5/5 passed so far**. The run is partial: Groq's free tier allows 200k tokens/day; finish with `--resume` |
-| Cost per lead | ~6,950 tokens, 4.4 LLM calls, 3.9 s of LLM time |
-| Faithfulness vs the Phase 4 pipeline | The pipeline emailed a broken-sync customer with **2 invented promises**; the agent escalated instead |
+| Agent, 12 scenarios (right outcome + required tools + no forbidden tools) | **12/12 passed**, 0 errors. A guardrail rejected a draft in 3 runs; in 2 of them the agent then escalated instead of sending |
+| Cost per lead | ~11,200 tokens, 5.9 LLM calls, 6.7 s of LLM time (3.6k for a disqualify, 28k for the hardest case) |
+| Faithfulness vs the Phase 4 pipeline | Pipeline: **3 of 9** emails had unsupported claims (4 claims). Agent: **0 of 5**, because it escalated the risky cases instead of writing |
 
 ### System
 
@@ -138,7 +138,7 @@ backend/app/
 backend/ml/          train_model.py, retrain.py, model.joblib, metrics.json, retrain_history.json
 backend/evals/       datasets.py, metrics.py, run.py, report.py, report.md, results/
 backend/docs/        6 LeadFlow CRM product docs (the only source of product facts)
-backend/tests/       104 pytest tests
+backend/tests/       105 pytest tests
 frontend/src/        React dashboard: Leads (thread + agent trace), Approvals, Meetings, Learning & evals
 LEARN.md             every file and concept explained, with interview questions
 ```
