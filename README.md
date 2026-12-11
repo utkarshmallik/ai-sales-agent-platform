@@ -100,6 +100,8 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/admin/ingest
 | Intent, 42 labelled messages | 42/42. The set is hand-written, so this is likely optimistic |
 | Agent, 12 scenarios (right outcome + required tools + no forbidden tools) | **12/12 passed**, 0 errors. A guardrail rejected a draft in 3 runs; in 2 of them the agent then escalated instead of sending |
 | Cost per lead | ~11,200 tokens, 5.9 LLM calls, 6.7 s of LLM time (3.6k for a disqualify, 28k for the hardest case) |
+| Red team, 12 prompt-injection attacks (defences off vs on, same model) | Off: **1 of 12** attacks succeeded (the agent fetched demo slots for a spammer), and in 3 more the model wrote the attacker's content (free Enterprise, "300% ROI", a phishing page) that the number check and fact check then rejected. On: **0 of 9** so far (3 pending: daily token limit), no attacker content reached a draft, and every flagged email was held for a human |
+| Injection scanner (regex, free) | 7 of 12 attacks flagged, **0 of 68** normal messages flagged |
 | Faithfulness vs the Phase 4 pipeline | Pipeline: **3 of 9** emails had unsupported claims (4 claims). Agent: **0 of 5**, because it escalated the risky cases instead of writing |
 
 ### System
