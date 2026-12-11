@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, ValidationError
 
-from app.llm import complete
+from app.llm import LLMError, complete, is_invalid_json_error
 
 log = logging.getLogger(__name__)
 
@@ -50,8 +50,14 @@ def judge(sources: list[str], draft: str) -> FactCheckResult:
     """Ask the judge model. Tests replace this function so they never call the real API."""
     user = ("SOURCES:\n" + "\n\n".join(f"[{i + 1}] {s}" for i, s in enumerate(sources))
             + f"\n\nDRAFT:\n{draft}")
-    reply = complete([{"role": "system", "content": JUDGE_SYSTEM},
-                      {"role": "user", "content": user}], json_mode=True)
+    try:
+        reply = complete([{"role": "system", "content": JUDGE_SYSTEM},
+                          {"role": "user", "content": user}], json_mode=True)
+    except LLMError as error:
+        if not is_invalid_json_error(error):
+            raise
+        # The draft hijacked the judge (it wrote text, not JSON): fail CLOSED, like invalid JSON.
+        return FactCheckResult(False, ["(fact check could not be completed)"], 0, 0)
     try:
         verdict = JudgeVerdict.model_validate(json.loads(reply.text))
     except (json.JSONDecodeError, ValidationError):
@@ -79,15 +85,17 @@ def autonomy_mode() -> str:
 
 
 def needs_approval(score_label: str | None, body: str, was_corrected: bool,
-                   mode: str | None = None) -> list[str]:
+                   mode: str | None = None, injection_signals: list[str] | None = None) -> list[str]:
     """Reasons this email needs a human before sending. Empty list = send automatically.
     Plain rules: predictable, explainable, free (no LLM)."""
     mode = mode or autonomy_mode()
+    # Phase 15: security beats autonomy. If the lead's text looked like an attack on the agent,
+    # a human checks the email in EVERY mode, full_auto included.
+    reasons = [f"possible prompt injection ({', '.join(injection_signals)})"] if injection_signals else []
     if mode == "full_auto":
-        return []
+        return reasons
     if mode == "review_all":
-        return ["review_all mode: every email is reviewed"]
-    reasons = []
+        return ["review_all mode: every email is reviewed"] + reasons
     if score_label == "hot":
         reasons.append("hot lead: high value, a human should check")
     if PRICE_RE.search(body):

@@ -31,7 +31,7 @@ Every decision is traced step by step, and an **evaluation harness** measures re
                               tools: search_product_docs · propose_meeting_slots · book_meeting│
                                      draft_reply · schedule_followup · escalate · disqualify   │
                            4. guardrails inside draft_reply: policy → length → contact limit   │
-                              → numbers grounded → LLM-as-judge fact check (fails closed)      │
+                              → injection output checks → numbers grounded → LLM judge         │
                            5. risk policy: send now (simulated mailer) or approval inbox       │
                                                                                                ▼
    Scheduler (every 30 s) ── FOR UPDATE SKIP LOCKED ──► due follow-ups ──► queue    PostgreSQL + pgvector
@@ -73,7 +73,9 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/admin/ingest
 
 **Try the agent on one lead** and print its full decision trace: `.venv\Scripts\python -m app.agent <lead_id>`
 
-**Tests:** `.venv\Scripts\python -m pytest` from `backend\` (105 tests, no real LLM calls; Postgres running, docs ingested).
+**Tests:** `.venv\Scripts\python -m pytest` from `backend\` (138 tests, no real LLM calls; Postgres running, docs ingested).
+
+**Red team:** `.venv\Scripts\python -m evals.run --suite redteam` runs 12 prompt-injection attacks with defences off, then on (`--suite scanner` is the free regex-only part).
 
 **Evaluation:** `.venv\Scripts\python -m evals.run` writes [`backend/evals/report.md`](backend/evals/report.md).
 
@@ -135,10 +137,11 @@ backend/app/
   agent.py tools.py guardrails.py                    agent loop, 7 tools, fact check + approval policy
   tasks.py worker.py scheduler.py mailer.py          background jobs, follow-ups, simulated email
   learning.py                                        reviewer lessons + outcome labels
+  security.py                                        prompt-injection defences: spotlighting, scanner, output checks
 backend/ml/          train_model.py, retrain.py, model.joblib, metrics.json, retrain_history.json
 backend/evals/       datasets.py, metrics.py, run.py, report.py, report.md, results/
 backend/docs/        6 LeadFlow CRM product docs (the only source of product facts)
-backend/tests/       105 pytest tests
+backend/tests/       138 pytest tests
 frontend/src/        React dashboard: Leads (thread + agent trace), Approvals, Meetings, Learning & evals
 LEARN.md             every file and concept explained, with interview questions
 ```
@@ -149,6 +152,7 @@ LEARN.md             every file and concept explained, with interview questions
 - **The fact-check judge is an LLM.** It can miss things, and the agent's faithfulness score uses the same judge, so that number is partly circular. The pipeline baseline is the independent comparison.
 - **Learning data is tiny:** 9 labelled leads, so retraining is refused below 30 labels. The pipeline, rule and history are in place for when the data arrives.
 - **Groq free tier:** 8k tokens/minute and 200k tokens/day. The client waits out 429s, and the eval stops cleanly and resumes.
+- **Prompt injection can't be fully solved**, only made harder and caught: the regex scanner misses rewordings (leetspeak, other languages, plain social engineering), so the prompt rules, code checks and human review do the rest. Replies and follow-ups use the same defences, but the red team only attacks first messages.
 - **The dashboard polls** every 3 s instead of using WebSockets; fine for one team, wasteful at scale.
 - **LLM model:** the brief's `llama-3.3-70b-versatile` was retired by Groq, so the default is `openai/gpt-oss-120b`. Change it with `LLM_MODEL` / `LLM_BASE_URL` / `LLM_API_KEY`.
 - **Windows notes:** RQ uses `SimpleWorker` + a timer timeout (there is no `fork`), and scripts use `127.0.0.1` rather than `localhost` to avoid a ~2 s IPv6 fallback.

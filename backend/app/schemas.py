@@ -214,6 +214,7 @@ class AgentRunOut(BaseModel):
     llm_latency_ms: int
     error: str | None
     lessons_used: list[str] | None = None  # reviewer feedback that was in the prompt
+    injection_signals: list[str] | None = None  # Phase 15: what the injection scanner flagged
     created_at: datetime
     finished_at: datetime | None
     steps: list[AgentStepOut]

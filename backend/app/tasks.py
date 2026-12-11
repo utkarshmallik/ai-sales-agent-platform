@@ -93,7 +93,8 @@ def deliver_draft(db, lead: Lead, run, score_label: str, was_corrected: bool) ->
     An older draft still waiting for approval is superseded: the lead must only ever get
     the latest, most informed email."""
     _supersede_pending_drafts(db, lead, f"replaced by a newer draft (run {run.id})")
-    reasons = guardrails.needs_approval(score_label, run.draft_body, was_corrected)
+    reasons = guardrails.needs_approval(score_label, run.draft_body, was_corrected,
+                                        injection_signals=run.injection_signals)
     message = Message(lead_id=lead.id, direction="outbound", subject=run.draft_subject,
                       body=run.draft_body, agent_run_id=run.id,
                       status="pending_approval" if reasons else "sent", risk_reasons=reasons or None)

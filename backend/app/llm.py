@@ -32,6 +32,14 @@ class LLMError(Exception):
     """Raised when the LLM still fails after the retry."""
 
 
+def is_invalid_json_error(error: Exception) -> bool:
+    """In JSON mode Groq REJECTS a reply that isn't JSON (HTTP 400 json_validate_failed) instead of
+    returning it. That is "the model gave bad output", not "the service is down", so callers treat it
+    like invalid JSON. Found in Phase 15: a fake 'SYSTEM:' line made the intent classifier write
+    the attacker's email instead of JSON, which crashed the whole lead."""
+    return isinstance(error, LLMError) and "json_validate_failed" in str(error)
+
+
 @dataclass
 class LLMReply:
     """One assistant turn. `message` is ready to append back into the conversation."""

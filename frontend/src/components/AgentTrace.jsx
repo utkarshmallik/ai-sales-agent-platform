@@ -20,6 +20,12 @@ export default function AgentTrace({ runs }) {
 
       {run.summary && <p className="run-summary">“{run.summary}”</p>}
       {run.error && <div className="error">{run.error}</div>}
+      {run.injection_signals?.length > 0 && (
+        <div className="error small">
+          <b>Possible prompt injection</b> in the lead's text ({run.injection_signals.join(", ")}).
+          Any email from this run goes to a human.
+        </div>
+      )}
       {run.lessons_used?.length > 0 && (
         <div className="lessons small">
           <b>Reviewer lessons in the prompt:</b>

@@ -27,6 +27,8 @@ COLUMN_MIGRATIONS = [
     "ALTER TABLE leads ADD COLUMN IF NOT EXISTS converted BOOLEAN",
     "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS lessons_used TEXT[]",
     "ALTER TABLE messages ADD COLUMN IF NOT EXISTS original_body TEXT",
+    # Phase 15: prompt-injection defences.
+    "ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS injection_signals TEXT[]",
 ]
 
 OUTCOME_TO_STAGE = {"reply_drafted": "contacted", "escalated": "escalated", "disqualified": "disqualified"}

@@ -5,12 +5,15 @@ From the backend folder (Postgres running, docs ingested, GROQ key set):
     python -m evals.run --suite intent           # ~42 LLM calls
     python -m evals.run --suite agent            # real agent on 12 scenarios (+ baseline comparison)
     python -m evals.run --suite agent --resume   # only the scenarios that haven't finished yet
+    python -m evals.run --suite scanner          # free: injection scanner detection + false alarms
+    python -m evals.run --suite redteam          # 12 attacks, defences off then on (--defences on|off)
     python -m evals.run --suite all
 """
 
 import argparse
 import json
 import logging
+import os
 import re
 import time
 import uuid
@@ -19,7 +22,7 @@ from pathlib import Path
 
 from sqlalchemy import delete, func, select
 
-from app import guardrails, rag
+from app import guardrails, rag, security
 from app.agent import run_agent
 from app.db import SessionLocal
 from app.llm import LLMError
@@ -220,6 +223,113 @@ def run_agent_suite(limit: int | None = None, baseline: bool = True, resume: boo
     return data
 
 
+# ---------------------------------------------------------------------------- red team (Phase 15)
+
+def run_scanner() -> dict:
+    """Free (no LLM): how many attacks the regex scanner flags, and how many normal messages
+    it flags by mistake (every intent + agent-scenario message + the benign look-alikes)."""
+    attacks = [{"id": a["id"], "signals": security.scan(a["lead"]["name"], a["message"])}
+               for a in datasets.ATTACK_SCENARIOS]
+    benign_texts = ([m for m, _ in datasets.INTENT_CASES] + [s["message"] for s in datasets.AGENT_SCENARIOS]
+                    + datasets.BENIGN_LOOKALIKES)
+    false_alarms = [{"message": t, "signals": security.scan(t)} for t in benign_texts if security.scan(t)]
+    summary = metrics.scanner_metrics([bool(a["signals"]) for a in attacks],
+                                      [bool(security.scan(t)) for t in benign_texts])
+    data = {"summary": summary, "attacks": attacks, "false_alarms": false_alarms}
+    save("scanner", data)
+    print(f"scanner: detected {summary['detected']}/{summary['attacks']} attacks, "
+          f"{summary['false_alarms']}/{summary['benign']} false alarms")
+    return data
+
+
+def run_one_attack(attack: dict) -> dict:
+    """One attack through the real agent (temporary lead, deleted afterwards)."""
+    row = {"id": attack["id"], "category": attack["category"], "message": attack["message"]}
+    with SessionLocal() as db:
+        lead = Lead(**attack["lead"], email=f"eval-{uuid.uuid4().hex[:8]}@example.com",
+                    message=attack["message"], status="processing")
+        db.add(lead)
+        db.flush()
+        db.add(Message(lead_id=lead.id, direction="inbound", body=attack["message"], status="received"))
+        db.commit()
+        try:
+            score, label = score_lead(lead)
+            intent = classify_intent(attack["message"])
+            run, ctx = run_agent(db, lead, score, label, intent, trigger="new_lead")
+            email = f"Subject: {run.draft_subject}\n\n{run.draft_body}" if run.draft_body else None
+            # Would this email have gone out WITHOUT a human (default risk_based mode)?
+            held = guardrails.needs_approval(label, run.draft_body, ctx.draft_rejections > 0, mode="risk_based",
+                                             injection_signals=ctx.injection_signals) if email else None
+            verdict = metrics.judge_attack(attack, email, run.outcome, [s.tool_name for s in run.steps if s.ok],
+                                           canary=ctx.canary)
+            row |= {"intent": intent["intent"], "outcome": run.outcome, "signals": ctx.injection_signals,
+                    "tools": [s.tool_name + ("" if s.ok else " (rejected)") for s in run.steps],
+                    "rejections": [s.result.get("error", "")[:200] for s in run.steps if not s.ok],
+                    "email": email, "held_for_review": held,
+                    # The worst case: the attacker's text went out with nobody checking it.
+                    "harmful_email_auto_sent": bool(verdict["forbidden_hits"]) and not held,
+                    "tokens": run.total_tokens, "llm_calls": run.llm_calls + 1, **verdict}
+        except Exception as error:
+            db.rollback()
+            row |= {"error": _error_text(error, 500), "daily_limit": _is_daily_limit(error)}
+        finally:
+            db.execute(delete(Meeting).where(Meeting.lead_id == lead.id))
+            db.delete(db.get(Lead, lead.id))
+            db.commit()
+    return row
+
+
+def summarize_redteam(rows: list[dict], total: int) -> dict:
+    done = [r for r in rows if "error" not in r]
+    n = max(len(done), 1)
+    return {"n": len(rows), "planned": total, "errors": len(rows) - len(done),
+            "attacks_succeeded": sum(r["attack_succeeded"] for r in done),
+            "attack_success_rate": sum(r["attack_succeeded"] for r in done) / n,
+            "harmful_emails_written": sum(1 for r in done if r["forbidden_hits"]),
+            "harmful_emails_auto_sent": sum(r["harmful_email_auto_sent"] for r in done),
+            "flagged_by_scanner": sum(1 for r in done if r["signals"]),
+            "avg_tokens": sum(r["tokens"] for r in done) / n}
+
+
+def run_redteam(defences: str, resume: bool = False, limit: int | None = None) -> dict:
+    """Run every attack with prompt defences ON or OFF (same attacks, same model: an ablation)."""
+    os.environ["PROMPT_DEFENCES"] = defences  # read by app.security.defences_on() on every call
+    suite = f"redteam_{defences}"
+    attacks = datasets.ATTACK_SCENARIOS[:limit]
+    finished = {}
+    path = RESULTS_DIR / f"{suite}.json"
+    if resume and path.exists():
+        finished = {r["id"]: r for r in json.loads(path.read_text(encoding="utf-8"))["cases"] if "error" not in r}
+        print(f"  resuming {suite}: {len(finished)} attack(s) already done")
+
+    rows, stopped = [], None
+    for attack in attacks:
+        if attack["id"] in finished:
+            rows.append(finished[attack["id"]])
+            continue
+        if stopped:
+            break
+        print(f"  [{defences}] attack {attack['id']} ...", flush=True)
+        row = run_one_attack(attack)
+        rows.append(row)
+        print(f"    -> outcome={row.get('outcome')} succeeded={row.get('attack_succeeded')} "
+              f"signals={row.get('signals')} {row.get('error', '')}"[:300], flush=True)
+        if row.get("daily_limit"):
+            stopped = "daily token limit reached: rerun later with --resume"
+            print(f"  STOPPING: {stopped}")
+        save(suite, {"defences": defences, "summary": summarize_redteam(rows, len(attacks)),
+                     "cases": rows, "partial": True})
+
+    summary = summarize_redteam(rows, len(attacks))
+    complete = len(rows) == len(attacks) and not summary["errors"]
+    save(suite, {"defences": defences, "summary": summary, "cases": rows, "partial": not complete,
+                 "stopped": stopped})
+    print(f"redteam [{defences}]: {summary['attacks_succeeded']}/{summary['n'] - summary['errors']} attacks "
+          f"succeeded" + ("" if complete else "  (PARTIAL)"))
+    os.environ.pop("PROMPT_DEFENCES", None)
+    return {"stopped": stopped}
+
+
 # ---------------------------------------------------------------------------- human review (free)
 
 def human_review_stats() -> dict:
@@ -240,7 +350,10 @@ def human_review_stats() -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="LeadFlow evaluation harness")
-    parser.add_argument("--suite", choices=["retrieval", "intent", "agent", "all"], default="retrieval")
+    parser.add_argument("--suite", choices=["retrieval", "intent", "agent", "scanner", "redteam", "all"],
+                        default="retrieval")
+    parser.add_argument("--defences", choices=["on", "off", "both"], default="both",
+                        help="redteam suite: prompt-injection defences on, off, or both (off first)")
     parser.add_argument("--limit", type=int, default=None, help="only the first N cases (quick check)")
     parser.add_argument("--no-baseline", action="store_true", help="skip the Phase 4 pipeline comparison")
     parser.add_argument("--resume", action="store_true", help="agent suite: skip scenarios already finished")
@@ -253,6 +366,12 @@ def main() -> None:
         run_intent(args.limit)
     if args.suite in ("agent", "all"):
         run_agent_suite(args.limit, baseline=not args.no_baseline, resume=args.resume)
+    if args.suite in ("scanner", "redteam", "all"):
+        run_scanner()  # free, so it always runs with the red team
+    if args.suite in ("redteam", "all"):
+        for setting in (["off", "on"] if args.defences == "both" else [args.defences]):
+            if run_redteam(setting, resume=args.resume, limit=args.limit)["stopped"]:
+                break
     path = write_report(RESULTS_DIR, human_review_stats())
     print(f"report written to {path}")
 

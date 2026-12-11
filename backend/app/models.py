@@ -142,6 +142,8 @@ class AgentRun(Base):
     error: Mapped[str | None] = mapped_column(Text)
     # Phase 14: reviewer lessons that were in the prompt for this run (so the trace explains them).
     lessons_used: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    # Phase 15: prompt-injection signals the scanner found in the lead's text (None = none).
+    injection_signals: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
