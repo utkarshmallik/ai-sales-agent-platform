@@ -250,23 +250,27 @@ This file explains the project in simple English: first the big picture, then **
 - **Why:** Fast dev server with hot reload; the proxy means the browser sees one origin, so no CORS setup is needed.
 - **Interview question:** *What is CORS?* A browser rule: a page from origin A can't read responses from origin B unless B allows it with headers. Our proxy makes everything look like origin A.
 
-### `frontend/src/main.jsx`, `App.jsx`, `api.js`, `components/*` (dashboard v2, Phase 13)
+### `frontend/src/main.jsx`, `App.jsx`, `api.js`, `components/*` (dashboard v3)
 - **`main.jsx`:** mounts `<App />` into `<div id="root">`.
-- **`App.jsx`:** owns shared state (`tab`, `leads`, `stats`, `filters`, `selectedId`, `error`). `useEffect` fetches immediately, then every 3 s, and **clears the timer** on re-run. There are four **tabs**; `tab` is just a piece of state, so no router library is needed. The Approvals tab shows a red counter from `stats.approvals_pending`.
+- **`App.jsx`:** the app shell: a **sidebar** (logo, 5 pages, approvals counter, autonomy mode, a "Live" dot that turns red when the API is down, a dark-mode button) and the page area. It owns the shared state (`page`, `leads`, `stats`, `filters`, `selectedId`, `showForm`, `theme`). `useEffect` fetches immediately, then every 3 s, and **clears the timer** on re-run. `page` is just a piece of state, so no router library is needed. A second `useEffect` writes the theme to `<html data-theme>` and `localStorage`.
 - **`api.js`:** every `fetch` call in one place, with a `post()` helper. It turns FastAPI errors (including 422 lists) into readable messages.
-- **`StatsCards.jsx`:** agent-era cards: funnel, demos booked, awaiting approval, follow-ups, escalated/disqualified, tokens per run.
-- **`LeadsTable.jsx`:** the leads table with filters, score badges and a **stage** badge (`StageBadge`, which shows won/lost once the deal is closed).
-- **`LeadForm.jsx`:** controlled inputs. It POSTs a lead and opens it, so you can watch the agent work.
-- **`LeadDetail.jsx`:** one lead's profile, score, intent and stage, plus the "send as lead" box (simulates a reply, and the agent answers), the Won/Lost buttons and a retry. It re-fetches the thread and trace only when the lead's `status` or `stage` changes, not on every poll.
-- **`ConversationThread.jsx`:** email bubbles (lead left, agent right) with sent / pending / rejected status, approval reasons and reviewer notes.
-- **`AgentTrace.jsx`:** every run, collapsible with HTML `<details>`, newest open: trigger, outcome, tokens, the agent's own summary, the lessons it saw, and each tool call with arguments and result. Rejected steps are red, so you can *see* a guardrail stop a draft and the agent fix it.
-- **`ApprovalsInbox.jsx`:** polls `/approvals`. Each `ApprovalCard` keeps its own edit state, keyed by message id, so polling doesn't wipe what you're typing. Approve sends only the fields you changed. Reject needs a note, and that note becomes a lesson for the agent.
-- **`MeetingsPage.jsx`:** upcoming demos and all follow-ups with status and skip reason, plus a "Due now" button to demo the scheduler.
-- **`LearningPage.jsx`:** lessons in use, label counts with progress towards the 30-label minimum, the last champion-vs-challenger result, and eval summary cards from the new `GET /evals`.
-- **`index.css`:** plain CSS with colour variables; layout stacks on small screens.
+- **`Icon.jsx`:** about 25 hand-written SVG line icons, so no icon library is needed. They use `currentColor`, so they take the text colour.
+- **`ui.jsx`:** small shared pieces: `Avatar` (initials; the colour comes from a hash of the name, so a person always gets the same one), `ScoreBar`, `StageBadge`, `JobBadge`, `Kpi`, `Empty`, `ErrorBox`, `Skeleton` (loading shimmer), `timeAgo` and `pretty`.
+- **`Overview.jsx`:** the home page: 6 KPI cards plus charts made only with CSS. **Bar lists** set each bar's width to value / max. A **stacked bar** shows hot / warm / cold. A **donut** shows agent outcomes, drawn with `conic-gradient`. It also lists the 5 hottest open leads (click one to open it) and agent health (latency, grounded rate, follow-ups). Every bar has its number written next to it, so colour is never the only clue.
+- **`LeadsTable.jsx`:** a search box (filters in the browser), hot / warm / cold **chips** and an intent filter (both sent to the API). Each row shows an avatar, a score bar, intent, stage, job status and "added 3 d ago".
+- **`LeadForm.jsx`:** now a **pop-up (modal)** opened by "New lead". Escape or clicking the dark background closes it (`stopPropagation` stops clicks inside the box from closing it). It POSTs the lead and opens it, so you can watch the agent work.
+- **`LeadDetail.jsx`:** a sticky side panel: avatar, a **score ring** (`conic-gradient` filled to the score), intent with confidence, Won/Lost buttons, site activity, a spinner while the agent works, and two sub-tabs: Conversation (with the "reply as the lead" box) and Agent trace. It re-fetches the thread and trace only when the lead's `status` or `stage` changes, not on every poll.
+- **`ConversationThread.jsx`:** chat-style bubbles (lead on the left with their avatar, agent on the right) with sent / pending / rejected badges, approval reasons and reviewer notes.
+- **`AgentTrace.jsx`:** every run, collapsible with HTML `<details>`, newest open. Each tool call is a numbered **timeline** step. Rejected steps show a red ✕ and "rejected by guardrail", so you can *see* a guardrail stop a draft and the agent fix it. There's a red banner when prompt injection was detected.
+- **`ApprovalsInbox.jsx`:** polls `/approvals`. Each `ApprovalCard` keeps its own edit state, keyed by message id, so polling doesn't wipe what you're typing. Approve sends only the fields you changed. Reject needs a note, and that note becomes a lesson for the agent. "All caught up" shows when the inbox is empty.
+- **`MeetingsPage.jsx`:** the follow-ups table (status badges, skip reasons, a "Due now" button) next to upcoming demos shown as calendar date tiles.
+- **`LearningPage.jsx`:** eval KPI cards, the agent scenario table, reviewer lessons, label progress towards the 30-label minimum, and the last champion-vs-challenger result.
+- **`index.css`:** plain CSS. Every colour is a **variable defined twice**, for light and for dark, and the theme switch only flips `data-theme`. The sidebar becomes a top bar on phones. Hot / warm / cold colours were checked for colour-blind separation in both themes.
 - **Interview questions:**
   - *Why do approval cards keep their own state when the list refreshes every 3 s?* React keeps a component's state as long as it renders at the same place with the same `key`. The key is the message id, so a new poll result doesn't reset a half-edited draft.
   - *Why not fetch the trace on every poll?* It only changes when the agent finishes. Using `status|stage` as the effect dependency avoids dozens of useless requests.
+  - *How does dark mode work without changing any component?* Components only use CSS variables like `var(--surface)`. `[data-theme="dark"]` redefines those variables, and `App` sets the attribute and saves it in `localStorage`.
+  - *Why no chart library?* The charts are bars and one donut. A `div` with `width: value/max %` and `conic-gradient` do the job in a few lines, with zero extra dependencies.
   - *Props vs state?* State = data a component owns and can change (`useState`). Props = data passed down from a parent (read-only for the child).
   - *What is a controlled input?* Its value comes from React state and every keystroke updates the state. React is the single source of truth.
   - *Why the `key` prop in lists?* Lets React match list items between renders, so it updates only what changed.

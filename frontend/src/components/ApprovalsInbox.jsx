@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { approveMessage, getApprovals, rejectMessage } from "../api.js";
+import Icon from "./Icon.jsx";
+import { Avatar, Empty, ErrorBox, Skeleton, pretty } from "./ui.jsx";
 
 // Human-in-the-loop inbox: drafts the risk policy held back. A human edits, approves or rejects.
 // Notes on edits/rejections become "lessons" in the agent's next prompts (Phase 14).
@@ -26,15 +28,21 @@ export default function ApprovalsInbox({ pollMs, onChanged }) {
     onChanged();
   }
 
-  if (items === null) return <section className="panel muted">Loading…</section>;
+  if (items === null) return <section className="panel"><Skeleton height={180} /></section>;
   return (
-    <section className="panel">
-      <h2>Approval inbox ({items.length})</h2>
-      {error && <div className="error">{error}</div>}
-      {items.length === 0 && <p className="muted">Nothing waiting. Risky drafts (hot leads, prices, corrected drafts) appear here.</p>}
-      {/* key = message id: each card keeps its own edits even while the list re-polls. */}
-      {items.map((item) => <ApprovalCard key={item.id} item={item} onDone={handleDone} />)}
-    </section>
+    <div className="stack">
+      {error && <ErrorBox>{error}</ErrorBox>}
+      {items.length === 0 ? (
+        <section className="panel">
+          <Empty icon="check" title="All caught up">
+            Risky drafts (hot leads, prices, possible prompt injection, corrected drafts) wait here for a human.
+          </Empty>
+        </section>
+      ) : (
+        // key = message id: each card keeps its own edits even while the list re-polls.
+        items.map((item) => <ApprovalCard key={item.id} item={item} onDone={handleDone} />)
+      )}
+    </div>
   );
 }
 
@@ -68,36 +76,48 @@ function ApprovalCard({ item, onDone }) {
   }
 
   return (
-    <div className="approval">
+    <article className="approval">
       <div className="approval-head">
-        <b>{item.lead_name}</b>
-        <span className="muted">{item.lead_email}</span>
+        <Avatar name={item.lead_name} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div className="person-name">{item.lead_name}</div>
+          <div className="person-sub">{item.lead_email}</div>
+        </div>
         {item.score_label && <span className={`badge ${item.score_label}`}>{item.score_label}</span>}
-        {item.intent && <span className="status">{item.intent}</span>}
+        {item.intent && <span className="tag">{pretty(item.intent)}</span>}
       </div>
-      <div className="small reasons">Held because: {item.risk_reasons?.join("; ") || "review_all mode"}</div>
-
-      <label className="field">Subject
-        <input value={subject} onChange={(e) => setSubject(e.target.value)} />
-      </label>
-      <label className="field">Body {edited && <span className="badge warn">edited</span>}
-        <textarea rows={8} value={body} onChange={(e) => setBody(e.target.value)} />
-      </label>
-      <label className="field">Note for the agent (required to reject; teaches the agent)
-        <input value={note} placeholder="e.g. too pushy, don't promise a discount"
-               onChange={(e) => setNote(e.target.value)} />
-      </label>
-
-      {error && <div className="error">{error}</div>}
-      <div className="button-row">
-        <button className="good" disabled={busy || !body.trim()} onClick={approve}>
-          {edited ? "Approve edited & send" : "Approve & send"}
-        </button>
-        <button className="danger" disabled={busy || note.trim().length < 3}
-                onClick={() => act(() => rejectMessage(item.id, note.trim()))}>
-          Reject
-        </button>
+      <div className="approval-reasons">
+        <Icon name="alert" size={15} />
+        <span><b>Held because:</b> {item.risk_reasons?.join("; ") || "review_all mode"}</span>
       </div>
-    </div>
+
+      <div className="approval-body">
+        <label className="field">Subject
+          <input value={subject} onChange={(e) => setSubject(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>Email body {edited && <span className="badge violet plain" style={{ marginLeft: 6 }}>edited</span>}</span>
+          <textarea rows={8} value={body} onChange={(e) => setBody(e.target.value)} />
+        </label>
+        <label className="field">Note for the agent (needed to reject; it becomes a lesson)
+          <input value={note} placeholder="e.g. too pushy, don't promise a discount"
+                 onChange={(e) => setNote(e.target.value)} />
+        </label>
+        {error && <ErrorBox>{error}</ErrorBox>}
+      </div>
+
+      <div className="approval-foot">
+        <span className="small muted">Approving sends the email to the lead.</span>
+        <div className="button-row">
+          <button className="ghost" disabled={busy || note.trim().length < 3}
+                  onClick={() => act(() => rejectMessage(item.id, note.trim()))}>
+            <Icon name="ban" size={15} /> Reject
+          </button>
+          <button className="good" disabled={busy || !body.trim()} onClick={approve}>
+            <Icon name="check" size={15} /> {edited ? "Approve edited & send" : "Approve & send"}
+          </button>
+        </div>
+      </div>
+    </article>
   );
 }

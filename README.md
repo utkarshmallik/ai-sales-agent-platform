@@ -144,7 +144,7 @@ backend/ml/          train_model.py, retrain.py, model.joblib, metrics.json, ret
 backend/evals/       datasets.py, metrics.py, run.py, report.py, report.md, results/
 backend/docs/        6 LeadFlow CRM product docs (the only source of product facts)
 backend/tests/       138 pytest tests
-frontend/src/        React dashboard: Leads (thread + agent trace), Approvals, Meetings, Learning & evals
+frontend/src/        React dashboard: Overview charts, Leads (thread + agent trace), Approvals, Meetings, Learning & evals; dark mode
 LEARN.md             every file and concept explained, with interview questions
 ```
 
